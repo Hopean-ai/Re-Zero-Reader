@@ -29,12 +29,18 @@ export const PRESET_CAST = {
   "Vincent": {
    "voice": "en-GB-Wavenet-B",
    "pitch": 0,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Abel"
+   ]
   },
   "Al": {
    "voice": "en-US-Wavenet-J",
    "pitch": -4,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Aldebaran"
+   ]
   },
   "Otto": {
    "voice": "en-US-Wavenet-D",
@@ -104,7 +110,10 @@ export const PRESET_CAST = {
   "Louis": {
    "voice": "en-US-Wavenet-G",
    "pitch": 4,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "‘Louis’"
+   ]
   },
   "Medium": {
    "voice": "en-US-Wavenet-H",
@@ -129,7 +138,10 @@ export const PRESET_CAST = {
   "Reinhard": {
    "voice": "en-GB-Wavenet-D",
    "pitch": 2,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Reinhardt"
+   ]
   },
   "Yorna": {
    "voice": "en-US-Wavenet-C",
@@ -159,7 +171,11 @@ export const PRESET_CAST = {
   "Ferris": {
    "voice": "en-GB-Wavenet-C",
    "pitch": 0,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Felis",
+    "Felix"
+   ]
   },
   "Taritta": {
    "voice": "en-US-Wavenet-C",
@@ -299,7 +315,10 @@ export const PRESET_CAST = {
   "Chisha": {
    "voice": "en-US-Wavenet-D",
    "pitch": 0,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Chesha"
+   ]
   },
   "Rom": {
    "voice": "en-US-Wavenet-I",
@@ -344,7 +363,10 @@ export const PRESET_CAST = {
   "Volcanica": {
    "voice": "en-US-Wavenet-I",
    "pitch": -4,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Divine Dragon"
+   ]
   },
   "Girl": {
    "voice": "en-US-Wavenet-G",
@@ -619,7 +641,10 @@ export const PRESET_CAST = {
   "Subaru": {
    "voice": "en-US-Chirp3-HD-Puck",
    "pitch": 0,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "‘Subaru’"
+   ]
   },
   "Emilia": {
    "voice": "en-US-Chirp3-HD-Achernar",
@@ -634,51 +659,6 @@ export const PRESET_CAST = {
   "Beatrice": {
    "voice": "en-US-Chirp3-HD-Leda",
    "pitch": 0,
-   "rate": 1
-  },
-  "Aldebaran": {
-   "voice": "en-US-Wavenet-J",
-   "pitch": -4,
-   "rate": 1
-  },
-  "Abel": {
-   "voice": "en-GB-Wavenet-B",
-   "pitch": 0,
-   "rate": 1
-  },
-  "Felis": {
-   "voice": "en-GB-Wavenet-C",
-   "pitch": 0,
-   "rate": 1
-  },
-  "Felix": {
-   "voice": "en-GB-Wavenet-C",
-   "pitch": 0,
-   "rate": 1
-  },
-  "Reinhardt": {
-   "voice": "en-GB-Wavenet-D",
-   "pitch": 2,
-   "rate": 1
-  },
-  "Chesha": {
-   "voice": "en-US-Wavenet-D",
-   "pitch": 0,
-   "rate": 1
-  },
-  "‘Subaru’": {
-   "voice": "en-US-Chirp3-HD-Puck",
-   "pitch": 0,
-   "rate": 1
-  },
-  "‘Louis’": {
-   "voice": "en-US-Wavenet-G",
-   "pitch": 4,
-   "rate": 1
-  },
-  "Divine Dragon": {
-   "voice": "en-US-Wavenet-I",
-   "pitch": -4,
    "rate": 1
   }
  }

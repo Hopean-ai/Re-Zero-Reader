@@ -120,5 +120,7 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 .seg { display: flex; gap: .75rem; font-size: 14px; }
 .seg label { display: flex; gap: .3rem; align-items: center; }
 .row input[type=range]:disabled { opacity: .35; }
+.row label.mini.aliases { flex: 1 1 100%; }
+.row label.mini.aliases input { flex: 1; min-width: 0; font-size: 13px; padding: .35rem .5rem; }
 body.buffering .play { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .55; } }

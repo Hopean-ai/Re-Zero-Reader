@@ -53,7 +53,7 @@ const sync = new Sync({
     : Object.fromEntries(PREF_KEYS.map(k => [k, settings[k]])),
   applyField: async (f, v) => {
     if (f === 'prefs') { for (const k of PREF_KEYS) if (k in (v ?? {})) settings[k] = v[k]; saveSettings(); applySettings(); }
-    if (f === 'cloud' && v?.cast) { settings.cloud = { roles: { narrator: null, dialogue: null, unknown: null, ...v.roles }, cast: v.cast }; saveSettings(); cloud.invalidate(); if ($('#dlgVoices').open) renderCloud(); }
+    if (f === 'cloud' && v?.cast) { settings.cloud = { roles: { narrator: null, dialogue: null, unknown: null, ...v.roles }, cast: v.cast }; aliasesChanged(); saveSettings(); cloud.invalidate(); if ($('#dlgVoices').open) renderCloud(); }
     if (f === 'rules' && Array.isArray(v)) { rules = v; store.save('rules', rules); compiled = compileRules(rules); if ($('#dlgVoices').open) renderPron(); }
     if (f === 'progress' && v?.chapterId) {
       store.save('progress', v);
@@ -70,6 +70,53 @@ const sync = new Sync({
 });
 
 
+// ---------- aliases ----------
+// A cast profile can list other names the text uses for the same speaker (cloud cast entry `aliases: []`).
+// Those lines use the profile's voice on both engines. Aliases live in the cloud cast so they sync.
+let aliasIndex = null;
+function aliasesChanged() {
+  aliasIndex = null;
+  elByPos.forEach((el, p) => { const s = items[p]; if (s?.type === 'dialogue' && s.speaker) el.style.setProperty('--c', speakerColor(canonical(s.speaker))); }); // a character's lines share one colour
+}
+function canonical(name) {
+  if (!aliasIndex) {
+    aliasIndex = new Map();
+    for (const [n, p] of Object.entries(settings.cloud.cast)) for (const a of p?.aliases ?? []) if (a !== n && !aliasIndex.has(a)) aliasIndex.set(a, n);
+  }
+  return aliasIndex.get(name) ?? name;
+}
+const parseAliases = s => s.split(/[,;\n]/).map(a => a.trim()).filter(Boolean);
+// Sets a profile's aliases. A name belongs to one profile only, so it is taken from wherever it was;
+// a name that had its own profile is merged in (its separate voice is retired, its aliases come along).
+// Returns the names whose own profiles were retired.
+function setAliases(name, list) {
+  const cast = settings.cloud.cast, want = [], retired = [];
+  const add = a => { a = a.trim(); if (a && a !== name && !UNKNOWN.test(a) && a !== '(unlabeled)' && !want.includes(a)) want.push(a); };
+  list.forEach(add);
+  for (let k = 0; k < want.length; k++) {
+    const a = want[k];
+    if (cast[a]) { (cast[a].aliases ?? []).forEach(add); delete cast[a]; retired.push(a); }
+  }
+  for (const [n, p] of Object.entries(cast)) {
+    if (n === name || !p.aliases) continue;
+    p.aliases = p.aliases.filter(x => x !== name && !want.includes(x));
+    if (!p.aliases.length) delete p.aliases;
+  }
+  if (cast[name]) { if (want.length) cast[name].aliases = want; else delete cast[name].aliases; }
+  aliasesChanged();
+  return retired;
+}
+// Lines per profile in this chapter: alias counts are added to their profile's.
+function speakerCounts(ch) {
+  const out = {};
+  for (const [n, k] of Object.entries(ch?.stats?.speakers ?? {})) {
+    if (n === '(unlabeled)' || UNKNOWN.test(n)) continue;
+    const c = canonical(n); out[c] = (out[c] ?? 0) + k;
+  }
+  return out;
+}
+const aliasNote = name => { const a = settings.cloud.cast[name]?.aliases; return a?.length ? `<small>also ${esc(a.join(', '))}</small>` : ''; };
+
 // ---------- voices ----------
 function roleDefaults() {
   const v0 = voices[0], v1 = voices.find(v => v !== v0) ?? v0;
@@ -81,6 +128,7 @@ function roleDefaults() {
 }
 function role(name) { return settings.roles[name] ?? roleDefaults()[name]; }
 function castFor(name) {
+  name = canonical(name);
   if (!settings.cast[name]) { settings.cast[name] = autoCast(name, voices, settings.cast, role('narrator').voiceURI); saveSettings(); }
   return settings.cast[name];
 }
@@ -126,6 +174,7 @@ async function ensureOwnerId() {
 }
 function cloudRole(name) { return settings.cloud.roles[name] ?? cloudRoleDefaults(cloudVoices ?? [])[name]; }
 function cloudCastFor(name) {
+  name = canonical(name);
   if (!settings.cloud.cast[name]) { settings.cloud.cast[name] = cloudAutoCast(name, cloudVoices ?? [], settings.cloud.cast, cloudRole('narrator').voice); saveSettings(); sync.touch('cloud'); }
   return settings.cloud.cast[name];
 }
@@ -135,7 +184,7 @@ async function cloudPlanFor(ch) {
   const pick = p => ({ voice: p.voice, pitch: p.pitch ?? 0, rate: p.rate ?? 1 });
   return {
     narrator: pick(cloudRole('narrator')), dialogue: pick(cloudRole('dialogue')), unknown: pick(cloudRole('unknown')),
-    cast: Object.fromEntries(speakersIn(ch).map(n => [n, pick(cloudCastFor(n))])),
+    cast: Object.fromEntries(speakersIn(ch).map(n => [n, pick(cloudCastFor(n))])), // keyed by the name in the text; aliases resolve to their profile
   };
 }
 const cloud = new CloudPlayer({
@@ -190,7 +239,7 @@ function render() {
   items.forEach((s, p) => {
     if (s.type === 'heading') frag.push(`<h1 data-p="${p}">${esc(s.text)}</h1>`);
     else if (s.type === 'break') frag.push(`<div class="brk" data-p="${p}">※ ※ ※</div>`);
-    else if (s.type === 'dialogue') frag.push(`<p class="d" data-p="${p}" style="--c:${s.speaker ? speakerColor(s.speaker) : 'var(--muted)'}">${s.speaker ? `<span class="who">${esc(s.speaker)}</span>` : ''}${esc(s.text)}</p>`);
+    else if (s.type === 'dialogue') frag.push(`<p class="d" data-p="${p}" style="--c:${s.speaker ? speakerColor(canonical(s.speaker)) : 'var(--muted)'}">${s.speaker ? `<span class="who">${esc(s.speaker)}</span>` : ''}${esc(s.text)}</p>`);
     else frag.push(`<p data-p="${p}">${esc(s.text)}</p>`);
   });
   frag.push(`<div class="endnav">
@@ -293,7 +342,7 @@ function voiceOptions(sel) {
 }
 function castRow(key, label, prof, count, color) {
   return `<div class="row" data-key="${esc(key)}">
-    <div class="name" style="color:${color ?? 'inherit'}">${esc(label)}${count ? `<small>${count} lines</small>` : ''}${prof.auto ? '<small>auto</small>' : ''}</div>
+    <div class="name" style="color:${color ?? 'inherit'}">${esc(label)}${count ? `<small>${count} lines</small>` : ''}${prof.auto ? '<small>auto</small>' : ''}${key.startsWith('role:') ? '' : aliasNote(key)}</div>
     <button class="small" data-act="test">Test</button>
     <div class="sub">
       <select data-f="voiceURI">${voiceOptions(prof.voiceURI)}</select>
@@ -302,10 +351,10 @@ function castRow(key, label, prof, count, color) {
     </div></div>`;
 }
 function renderCast() {
-  const counts = chapter?.stats?.speakers ?? {};
-  const here = Object.entries(counts).filter(([n]) => n !== '(unlabeled)' && !UNKNOWN.test(n)).sort((a, b) => b[1] - a[1]);
+  const counts = speakerCounts(chapter);
+  const here = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   here.forEach(([n]) => castFor(n));
-  const others = Object.keys(settings.cast).filter(n => !(n in counts)).sort();
+  const others = Object.keys(settings.cast).filter(n => !(n in counts) && canonical(n) === n).sort();
   $('#castPanel').innerHTML = !voices.length
     ? '<p class="note">This browser has no speech voices available.</p>'
     : `<p class="note">${voices.length} English voices found on this device. Characters start with an automatic voice; any change you make sticks.</p>
@@ -317,6 +366,7 @@ function renderCast() {
     ${here.length ? here.map(([n, k]) => castRow(n, n, settings.cast[n], k, speakerColor(n))).join('') : '<p class="note">No named speakers in this chapter (Arcs 1–3 aren\'t speaker-labeled).</p>'}
     ${others.length ? `<details><summary class="group-title" style="cursor:pointer">Other characters (${others.length})</summary>${others.map(n => castRow(n, n, settings.cast[n], 0, speakerColor(n))).join('')}</details>` : ''}
     <div class="flex"><button class="small" id="resetCast">Reset all to automatic</button></div>
+    <p class="note">Names listed as "also" are other names the text uses for that character; they share its voice. Set them under Cloud voices (they sync).</p>
     <p class="note">On iPhone, better voices are free: Settings → Accessibility → Spoken Content → Voices → English, then download "Enhanced" or "Premium" voices. Restart the app afterward.</p>`;
 }
 function profRef(key) {
@@ -340,7 +390,7 @@ function sampleRow(row) {
   if (key === 'role:narrator') item = items.find(s => s.type === 'narration') ?? { type: 'narration', text: 'The narrator will read this.' };
   else if (key === 'role:dialogue') item = items.find(s => s.type === 'dialogue' && !s.speaker) ?? { type: 'dialogue', speaker: null, text: 'This voice reads unnamed dialogue.' };
   else if (key === 'role:unknown') item = items.find(s => s.type === 'dialogue' && s.speaker && UNKNOWN.test(s.speaker)) ?? { type: 'dialogue', speaker: '???', text: 'Who could I be, I wonder?' };
-  else item = items.find(s => s.speaker === key) ?? { type: 'dialogue', speaker: key, text: `My name is ${key}.` };
+  else item = items.find(s => s.speaker && canonical(s.speaker) === key) ?? { type: 'dialogue', speaker: key, text: `My name is ${key}.` };
   const text = chunksFor(item)[0] ?? 'Testing.';
   reader.sample(text.slice(0, 200), profileFor(item));
 }
@@ -378,6 +428,7 @@ function cloudRow(key, label, prof, count, color) {
       <select data-c="voice">${cloudVoiceOptions(prof.voice)}</select>
       <label class="mini" ${pitchOk ? '' : 'title="Chirp 3: HD voices have no pitch control"'}>Pitch <input type="range" min="-10" max="10" step="1" value="${pitchOk ? prof.pitch ?? 0 : 0}" data-c="pitch" ${pitchOk ? '' : 'disabled'}></label>
       <label class="mini">Speed <input type="range" min="0.7" max="1.4" step="0.05" value="${prof.rate ?? 1}" data-c="rate"></label>
+      ${key.startsWith('role:') ? '' : `<label class="mini aliases">Also called <input type="text" data-alias value="${esc((prof.aliases ?? []).join(', '))}" placeholder="other names in the text, comma-separated" list="speakerNames" autocomplete="off" spellcheck="false"></label>`}
     </div></div>`;
 }
 async function renderCloud() {
@@ -393,10 +444,11 @@ async function renderCloud() {
     return;
   }
   fetch(`${API}/audio/usage`, { headers: { 'x-sync-code': sync.code } }).then(r => r.json()).then(u => { if (!u.error) { cloudUsage = u; renderMeter(); } }).catch(() => {});
-  const counts = chapter?.stats?.speakers ?? {};
-  const here = Object.entries(counts).filter(([n]) => n !== '(unlabeled)' && !UNKNOWN.test(n)).sort((a, b) => b[1] - a[1]);
+  const counts = speakerCounts(chapter);
+  const here = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   here.forEach(([n]) => cloudCastFor(n));
-  const others = Object.keys(settings.cloud.cast).filter(n => !(n in counts)).sort();
+  const others = Object.keys(settings.cloud.cast).filter(n => !(n in counts) && canonical(n) === n).sort();
+  const names = [...new Set([...speakersIn(chapter), ...Object.keys(settings.cloud.cast)])].sort();
   panel.innerHTML = `
     <div class="field">Read with <span class="seg">
       <label><input type="radio" name="engine" value="device" ${settings.engine !== 'cloud' ? 'checked' : ''}> Device voices</label>
@@ -411,6 +463,8 @@ async function renderCloud() {
     <div class="group-title">In this chapter</div>
     ${here.length ? here.map(([n, k]) => cloudRow(n, n, settings.cloud.cast[n], k, speakerColor(n))).join('') : '<p class="note">No named speakers in this chapter.</p>'}
     ${others.length ? `<details><summary class="group-title" style="cursor:pointer">Other characters (${others.length})</summary>${others.map(n => cloudRow(n, n, settings.cloud.cast[n], 0, speakerColor(n))).join('')}</details>` : ''}
+    <datalist id="speakerNames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    <p class="note">"Also called" lists other names the text uses for a character (Abel for Vincent, Felis for Ferris). Their lines use this character's voice, so there's one profile to tune. Adding a name that has its own voice merges it here.</p>
     <div class="flex"><button class="small" id="cloudPreset">Apply preset cast</button><button class="small" id="cloudReset">Reset cloud cast to automatic</button><button class="small" id="cloudSelftest">Run setup test</button></div>
     <div id="selftestOut"></div>
     <p class="note">The preset cast covers about 120 recurring characters from Arcs 4–10: narrator and cast on WaveNet (pitch keeps them distinct), nobles in British voices, Kararagi speakers in Australian voices, and Subaru, Emilia, Rem and Beatrice on Chirp 3: HD. Applying it replaces those characters' voices and keeps anyone else you've set. Changing a voice only regenerates chapters where that character speaks. The cloud cast syncs to your other devices.</p>
@@ -423,6 +477,13 @@ function cloudRef(key) {
 }
 let cloudEditTimer;
 const cloudEdited = () => { saveSettings(); clearTimeout(cloudEditTimer); cloudEditTimer = setTimeout(() => { sync.touch('cloud'); cloud.invalidate(); cloudStatus = null; renderCloudStatus(); }, 600); };
+$('#cloudPanel').addEventListener('change', e => {
+  if (!('alias' in e.target.dataset)) return;
+  const key = e.target.closest('.row').dataset.key;
+  const retired = setAliases(key, parseAliases(e.target.value));
+  cloudEdited(); renderCloud();
+  if (retired.length) toast(`${retired.join(', ')} now ${retired.length > 1 ? 'use' : 'uses'} ${key}'s voice`);
+});
 $('#cloudPanel').addEventListener('input', e => {
   const f = e.target.dataset.c; if (!f) return;
   const row = e.target.closest('.row'), prof = cloudRef(row.dataset.key);
@@ -442,7 +503,7 @@ async function cloudTest(key) {
   if (key === 'role:narrator') item = items.find(s => s.type === 'narration');
   else if (key === 'role:dialogue') item = items.find(s => s.type === 'dialogue' && !s.speaker);
   else if (key === 'role:unknown') item = items.find(s => s.type === 'dialogue' && s.speaker && UNKNOWN.test(s.speaker));
-  else item = items.find(s => s.speaker === key);
+  else item = items.find(s => s.speaker && canonical(s.speaker) === key);
   const text = (item && chunksFor(item)[0]) || (key.startsWith('role:') ? 'The narrator will read this.' : `My name is ${key}.`);
   deviceReader.pause();                      // pauses device playback and any device test
   try { await cloud.sample(text.slice(0, 200), { voice: prof.voice, pitch: prof.pitch ?? 0, rate: prof.rate ?? 1 }); } // pauses cloud playback and any earlier test
@@ -459,10 +520,12 @@ $('#cloudPanel').addEventListener('change', async e => {
 $('#cloudPanel').addEventListener('click', async e => {
   if (e.target.id === 'cloudPreset') {
     if (!confirm('Apply the preset cast? This replaces the narrator, dialogue and ??? voices and about 120 characters. Characters not in the preset keep their current voices.')) return;
-    settings.cloud = { roles: structuredClone(PRESET_CAST.roles), cast: { ...settings.cloud.cast, ...structuredClone(PRESET_CAST.cast) } };
-    saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Preset cast applied'); return;
+    const mine = settings.cloud.cast, preset = structuredClone(PRESET_CAST.cast);
+    settings.cloud = { roles: structuredClone(PRESET_CAST.roles), cast: { ...mine, ...preset } };
+    for (const [n, p] of Object.entries(preset)) if (p.aliases || mine[n]?.aliases) setAliases(n, [...(p.aliases ?? []), ...(mine[n]?.aliases ?? [])]);
+    aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Preset cast applied'); return;
   }
-  if (e.target.id === 'cloudReset') { settings.cloud = structuredClone(DEFAULTS.cloud); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Cloud cast reset'); return; }
+  if (e.target.id === 'cloudReset') { settings.cloud = structuredClone(DEFAULTS.cloud); aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Cloud cast reset'); return; }
   if (e.target.id === 'cloudSelftest') {
     const out = $('#selftestOut'); out.innerHTML = '<p class="note">Running… (uses about 300 characters)</p>';
     try {

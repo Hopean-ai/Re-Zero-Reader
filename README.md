@@ -112,6 +112,10 @@ Voices → **Cloud voices** → Read with: Cloud voices. Requires sync to be on 
   auto-advance work as with device voices. Speed changes don't regenerate anything (playbackRate).
 - Voice plan: narrator WaveNet, main cast Neural2 (pitch keeps characters distinct), Subaru/Emilia/Rem/Beatrice
   on Chirp 3: HD (no pitch control, so each gets its own voice). Every row is editable; the cloud cast syncs.
+- Aliases: each cast row has **Also called**, a comma-separated list of other names the text uses for that
+  character (Abel → Vincent, Felis/Felix → Ferris). Those lines use the row's voice (cloud and device) and
+  colour, so there's one profile to tune. Adding a name that had its own voice merges it into the row. Stored
+  as `aliases: [...]` on the cloud cast entry, so it syncs; the preset ships with the common ones.
 - Listening-driven generation: the part being played plus 3 parts of lookahead (~12 lines each), and the next
   chapter's first part near the end. Stopping early doesn't spend characters on unheard text.
 - Stored in R2 at `audio/<chapterId>/<contentHash>/<profileHash>/p<k>.mp3` + `p<k>.json` (line start/end times)
