@@ -467,7 +467,7 @@ async function renderCloud() {
     <p class="note">"Also called" lists other names the text uses for a character (Abel for Vincent, Felis for Ferris). Their lines use this character's voice, so there's one profile to tune. Adding a name that has its own voice merges it here.</p>
     <div class="flex"><button class="small" id="cloudPreset">Apply preset cast</button><button class="small" id="cloudReset">Reset cloud cast to automatic</button><button class="small" id="cloudSelftest">Run setup test</button></div>
     <div id="selftestOut"></div>
-    <p class="note">The preset cast covers about 120 recurring characters from Arcs 4–10: narrator and cast on WaveNet (pitch keeps them distinct), nobles in British voices, Kararagi speakers in Australian voices, and Subaru, Emilia, Rem and Beatrice on Chirp 3: HD. Applying it replaces those characters' voices and keeps anyone else you've set. Changing a voice only regenerates chapters where that character speaks. The cloud cast syncs to your other devices.</p>
+    <p class="note">The preset cast covers about 140 recurring characters and crowd labels from Arcs 4–10: narrator and cast on WaveNet (pitch keeps them distinct), nobles in British voices, Kararagi speakers in Australian voices, and Subaru, Emilia, Rem and Beatrice on Chirp 3: HD. Applying it replaces those characters' voices and keeps anyone else you've set. Changing a voice only regenerates chapters where that character speaks. The cloud cast syncs to your other devices.</p>
     <p class="note">Owner id for this sync code: <code style="user-select:all">${esc(ownerIdValue ?? '…')}</code></p>`;
   renderMeter(); renderCloudStatus();
 }
@@ -519,7 +519,7 @@ $('#cloudPanel').addEventListener('change', async e => {
 });
 $('#cloudPanel').addEventListener('click', async e => {
   if (e.target.id === 'cloudPreset') {
-    if (!confirm('Apply the preset cast? This replaces the narrator, dialogue and ??? voices and about 120 characters. Characters not in the preset keep their current voices.')) return;
+    if (!confirm('Apply the preset cast? This replaces the narrator, dialogue and ??? voices and about 140 characters. Characters not in the preset keep their current voices.')) return;
     const mine = settings.cloud.cast, preset = structuredClone(PRESET_CAST.cast);
     settings.cloud = { roles: structuredClone(PRESET_CAST.roles), cast: { ...mine, ...preset } };
     for (const [n, p] of Object.entries(preset)) if (p.aliases || mine[n]?.aliases) setAliases(n, [...(p.aliases ?? []), ...(mine[n]?.aliases ?? [])]);
