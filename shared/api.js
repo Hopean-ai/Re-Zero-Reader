@@ -1,0 +1,277 @@
+// Runtime-agnostic API handler (Cloudflare Pages Functions + local Node dev server).
+//
+//   GET /api/toc                 ordered reading list
+//   GET /api/chapter/:id         parsed chapter (segments with speakers) + prev/next
+//   GET /api/health              sanity check
+//
+// env (all optional):
+//   CACHE      KV-like store with get(key) / put(key, value, {expirationTtl})
+//   ASSETS     static asset fetcher (Pages) — used for pre-converted PDF chapters
+//   PARSER_VERSION  bump to invalidate cached parses after parser changes
+
+import {
+  ALLOWED_HOSTS, parseToc, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
+} from './parse.js';
+
+const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
+const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
+const TOC_TTL = 6 * 3600;          // 6 hours
+const CHAPTER_TTL = 7 * 24 * 3600; // 7 days (chapters are occasionally revised)
+const DEFAULT_PARSER_VERSION = '1';
+
+import { handleAudio } from './audio.js';
+
+const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(data), {
+  status,
+  headers: {
+    'content-type': 'application/json; charset=utf-8',
+    'access-control-allow-origin': '*',
+    'cache-control': status === 200 ? 'public, max-age=300' : 'no-store',
+    ...extra,
+  },
+});
+
+async function cached(env, key, ttl, producer) {
+  if (env.CACHE) {
+    const hit = await env.CACHE.get(key);
+    if (hit) return { value: JSON.parse(hit), cache: 'hit' };
+  }
+  const value = await producer();
+  if (env.CACHE) await env.CACHE.put(key, JSON.stringify(value), { expirationTtl: ttl });
+  return { value, cache: 'miss' };
+}
+
+async function upstream(url, accept = 'text/html') {
+  const host = new URL(url).hostname.replace(/^www\./, '');
+  if (!ALLOWED_HOSTS.includes(host)) throw new Error(`host not allowed: ${host}`);
+  const r = await fetch(url, { headers: { 'user-agent': UA, accept }, redirect: 'follow' });
+  if (!r.ok) throw new Error(`upstream ${r.status} for ${url}`);
+  return r;
+}
+
+async function getToc(env) {
+  const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
+  return cached(env, `toc:v${v}`, TOC_TTL, async () => {
+    const html = await (await upstream(TOC_URL)).text();
+    const chapters = parseToc(html, TOC_URL);
+    return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters };
+  });
+}
+
+// Witch Cult: use the WordPress REST API (clean content + modified date) with HTML fallback.
+async function fetchWct(entry) {
+  const slug = new URL(entry.url).pathname.replace(/\/+$/, '').split('/').pop();
+  try {
+    const api = `https://witchculttranslation.com/wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&_fields=id,title,content,modified,link`;
+    const arr = await (await upstream(api, 'application/json')).json();
+    if (Array.isArray(arr) && arr.length) {
+      return { html: arr[0].content.rendered, title: stripTags(arr[0].title.rendered), modified: arr[0].modified };
+    }
+  } catch { /* fall through to HTML */ }
+  return fetchHtml(entry);
+}
+
+// Content container per site (first match wins). Comments/sidebars live outside these.
+const CONTAINERS = {
+  'eminenttranslations.com': ['reader-paged-content', 'entry-content'],
+  'translationchicken.com': ['post-content', 'entry-content'],
+  default: ['entry-content', 'post-content'],
+};
+
+// Return the inner HTML of the first <div> whose class list contains `cls`, matching nested divs.
+export function extractDiv(html, cls) {
+  const open = new RegExp(`<div\\b[^>]*class="[^"]*\\b${cls}\\b[^"]*"[^>]*>`, 'i');
+  const m = open.exec(html);
+  if (!m) return null;
+  const re = /<div\b[^>]*>|<\/div>/gi;
+  re.lastIndex = m.index + m[0].length;
+  let depth = 1, t;
+  while ((t = re.exec(html))) {
+    depth += t[0][1] === '/' ? -1 : 1;
+    if (depth === 0) return html.slice(m.index + m[0].length, t.index);
+  }
+  return html.slice(m.index + m[0].length);
+}
+
+async function fetchHtml(entry) {
+  const page = await (await upstream(entry.url)).text();
+  let content = null;
+  for (const cls of CONTAINERS[entry.host] ?? CONTAINERS.default) {
+    content = extractDiv(page, cls);
+    if (content) break;
+  }
+  if (!content) throw new Error(`could not find chapter text on ${entry.url}`);
+  // Strip share buttons / related-post widgets that some themes nest inside the content div.
+  content = content.replace(/<div\b[^>]*class="[^"]*(sharedaddy|jp-relatedposts|wpcnt|wordads|sd-sharing)[\s\S]*$/i, '');
+  const t = page.match(/<h1[^>]*class="[^"]*(?:entry|post)-title[^"]*"[^>]*>([\s\S]*?)<\/h1>/i) || page.match(/<title>([\s\S]*?)<\/title>/i);
+  const mod = page.match(/property="article:modified_time" content="([^"]+)"/);
+  return { html: content, title: t ? stripTags(t[1]).replace(/\s+[|–-]\s+[^|–-]+$/, '') : null, modified: mod ? mod[1] : null };
+}
+
+async function buildChapter(entry, env, origin) {
+  let segments, title = entry.title, modified = null;
+  if (entry.kind === 'pdf') {
+    // Pre-converted once by scripts/convert-pdfs.mjs and served as static JSON.
+    const path = `/data/pdf/${entry.id}.json`;
+    const r = env.ASSETS ? await env.ASSETS.fetch(new Request(origin + path)) : await fetch(origin + path);
+    if (!r.ok) throw Object.assign(new Error(`PDF chapter not converted yet: ${entry.id}`), { status: 501 });
+    const pre = await r.json();
+    segments = pre.segments; title = pre.title ?? title;
+  } else {
+    const got = entry.kind === 'wp-wct' ? await fetchWct(entry) : await fetchHtml(entry);
+    // WCT post titles are clean ("Arc 10, Chapter 1 – “Friends”"); other sites often aren't, so keep the TOC title.
+    if (entry.kind === 'wp-wct' && got.title) title = got.title;
+    modified = got.modified;
+    segments = blocksToSegments(trimBoilerplate(htmlToBlocks(got.html)), { title: entry.title });
+    // Multi-part posts (TranslationChicken): follow "Next Part N/M: <url>" and stitch parts together.
+    for (let part = 0; part < 6; part++) {
+      const last = segments.at(-1);
+      const nm = last?.type === 'narration' && last.text.match(/^next part[^:]*:\s*(https?:\/\/\S+)/i);
+      if (!nm) break;
+      segments.pop();
+      const more = await fetchHtml({ ...entry, url: nm[1] });
+      segments.push({ type: 'break', text: '' }, ...blocksToSegments(trimBoilerplate(htmlToBlocks(more.html))));
+    }
+    segments = segments.map((x, i) => ({ ...x, i }));
+  }
+  return {
+    id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle: entry.title,
+    sourceUrl: entry.url, host: entry.host, kind: entry.kind,
+    sourceModified: modified, fetchedAt: new Date().toISOString(),
+    contentHash: await contentHash(segments),
+    stats: summarize(segments),
+    segments,
+  };
+}
+
+// ---------- cross-device sync (Phase 4) ----------
+// A personal sync code (shared between your devices) is hashed into a namespace; the code itself
+// is never stored. Each field (progress, rules, prefs) is last-write-wins on its updatedAt.
+const SYNC_FIELDS = ['progress', 'rules', 'prefs', 'cloud'];
+const MAX_FIELD = 128 * 1024;
+
+async function syncNamespace(code) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('rzr-sync:' + code));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+}
+
+// Storage: Cloudflare D1 when bound (100k writes/day free), otherwise any KV-like store.
+let d1Ready = false;
+function syncStore(env) {
+  if (env.DB) {
+    const db = env.DB;
+    const init = async () => {
+      if (d1Ready) return;
+      await db.prepare('CREATE TABLE IF NOT EXISTS sync (ns TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (ns, field))').run();
+      d1Ready = true;
+    };
+    return {
+      async read(ns) {
+        await init();
+        const { results } = await db.prepare('SELECT field, value, updated_at FROM sync WHERE ns = ?').bind(ns).all();
+        return Object.fromEntries(results.map(r => [r.field, { value: JSON.parse(r.value), updatedAt: r.updated_at }]));
+      },
+      async write(ns, fields) {
+        await init();
+        const stmt = db.prepare(`INSERT INTO sync (ns, field, value, updated_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (ns, field) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+          WHERE excluded.updated_at > sync.updated_at`);
+        await db.batch(Object.entries(fields).map(([f, x]) => stmt.bind(ns, f, JSON.stringify(x.value), x.updatedAt)));
+      },
+    };
+  }
+  const kv = env.STATE ?? env.CACHE;
+  if (!kv) return null;
+  return {
+    async read(ns) { const raw = await kv.get('sync:' + ns); return raw ? JSON.parse(raw) : {}; },
+    async write(ns, fields) {
+      const cur = await this.read(ns);
+      for (const [f, x] of Object.entries(fields)) if (!cur[f] || x.updatedAt > cur[f].updatedAt) cur[f] = x;
+      await kv.put('sync:' + ns, JSON.stringify(cur), { expirationTtl: 400 * 24 * 3600 });
+    },
+  };
+}
+
+async function handleSync(request, env) {
+  const code = (request.headers.get('x-sync-code') ?? '').trim().toUpperCase();
+  if (!/^[A-Z0-9-]{12,64}$/.test(code)) return json({ error: 'missing or invalid sync code' }, 401);
+  const store = syncStore(env);
+  if (!store) return json({ error: 'sync storage not configured' }, 501);
+  const ns = await syncNamespace(code);
+  if (request.method === 'PUT') {
+    const body = await request.text();
+    if (body.length > SYNC_FIELDS.length * MAX_FIELD) return json({ error: 'too large' }, 413);
+    const { fields = {} } = JSON.parse(body);
+    const clean = {};
+    for (const f of SYNC_FIELDS) {
+      const x = fields[f];
+      if (!x || typeof x.updatedAt !== 'number') continue;
+      if (JSON.stringify(x.value).length > MAX_FIELD) return json({ error: `${f} too large` }, 413);
+      clean[f] = { value: x.value, updatedAt: Math.min(x.updatedAt, Date.now() + 60_000) };
+    }
+    if (Object.keys(clean).length) await store.write(ns, clean);
+  }
+  return json({ fields: await store.read(ns), serverTime: Date.now() }, 200, { 'cache-control': 'no-store' });
+}
+
+async function loadChapter(id, env, origin, fresh = false) {
+  const { value: toc } = await getToc(env);
+  const idx = toc.chapters.findIndex(c => c.id === id);
+  if (idx === -1) throw Object.assign(new Error(`unknown chapter id: ${id}`), { status: 404 });
+  const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
+  const key = `ch:v${v}:${id}`;
+  if (fresh && env.CACHE?.delete) await env.CACHE.delete(key);
+  const { value, cache } = await cached(env, key, CHAPTER_TTL, () => buildChapter(toc.chapters[idx], env, origin));
+  return { value, cache, toc, idx };
+}
+
+export async function handleApi(request, env = {}) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '');
+  if (request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, POST', 'access-control-allow-headers': 'content-type, x-sync-code' } });
+  try {
+    if (path === '/api/health') return json({ ok: true, time: new Date().toISOString() });
+    if (path === '/api/sync') return await handleSync(request, env);
+
+    // Small key/value store for settings + reading position. Used by the preview build now;
+    // Phase 4 turns this into cross-device sync (keys namespaced by a personal sync key).
+    const st = path.match(/^\/api\/state\/([\w.:-]{1,80})$/);
+    if (st) {
+      const store = env.STATE ?? env.CACHE;
+      if (!store) return json({ error: 'no state store configured' }, 501);
+      const key = 'state:' + st[1];
+      if (request.method === 'PUT') {
+        const body = await request.text();
+        if (body.length > 256 * 1024) return json({ error: 'too large' }, 413);
+        const { value } = JSON.parse(body);
+        await store.put(key, JSON.stringify(value), { expirationTtl: 400 * 24 * 3600 });
+        return json({ ok: true });
+      }
+      const raw = await store.get(key);
+      return json({ value: raw ? JSON.parse(raw) : null }, 200, { 'cache-control': 'no-store' });
+    }
+
+    if (path === '/api/toc') {
+      const { value, cache } = await getToc(env);
+      return json(value, 200, { 'x-cache': cache });
+    }
+
+    if (path.startsWith('/api/audio/')) {
+      return await handleAudio(request, env, url, { cached, loadChapter: async id => (await loadChapter(id, env, url.origin)).value });
+    }
+
+    const m = path.match(/^\/api\/chapter\/(.+)$/);
+    if (m) {
+      const id = decodeURIComponent(m[1]);
+      const { value, cache, toc, idx } = await loadChapter(id, env, url.origin, url.searchParams.get('refresh') === '1');
+      return json({
+        ...value,
+        prevId: toc.chapters[idx - 1]?.id ?? null,
+        nextId: toc.chapters[idx + 1]?.id ?? null,
+      }, 200, { 'x-cache': cache });
+    }
+    return json({ error: 'not found' }, 404);
+  } catch (e) {
+    return json({ error: String(e.message ?? e) }, e.status ?? 502);
+  }
+}

@@ -1,0 +1,227 @@
+// Shared parsing logic. Pure JS, no dependencies: runs in Cloudflare Workers/Pages
+// Functions, Node 18+, and the browser. Everything that touches source formatting lives here.
+
+export const ALLOWED_HOSTS = [
+  'witchculttranslation.com',
+  'eminenttranslations.com',
+  'kagurojp.wordpress.com',
+  'translationchicken.com',
+];
+
+// ---------- text helpers ----------
+
+const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', hellip: '…',
+  mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»' };
+
+export function decodeEntities(s) {
+  return s
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&([a-z]+);/gi, (m, n) => NAMED[n.toLowerCase()] ?? m);
+}
+
+export function stripTags(html) {
+  return decodeEntities(
+    html.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+  ).replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
+}
+
+// Extract readable blocks (paragraph-level) from an HTML fragment, in document order.
+export function htmlToBlocks(html) {
+  html = html.replace(/<(script|style|noscript|figure|iframe)[\s\S]*?<\/\1>/gi, '');
+  const blocks = [];
+  const re = /<(p|h[1-6]|li|blockquote)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const text = stripTags(m[2]);
+    if (text) blocks.push({ tag: m[1].toLowerCase(), text });
+  }
+  return blocks;
+}
+
+// Scene-break lines: ※　※　※, △▼△▼△, ◇◆◇, * * *, etc.
+export function isSeparator(t) {
+  const s = t.replace(/\s/g, '');
+  return s.length >= 3 && /^[※△▼◇◆*＊☆★♦◊・~=]+$/.test(s);
+}
+
+const HEADER_HINT = /(translat|proofread|edited|editor|realign|rights|source|credit|art\b|art source|fan art|tl ?note|preamble|checking|not a professional|ncode\.syosetu|https?:\/\/|@|discord|patreon|support)/i;
+const FOOTER_START = /^(translation notes?|translator'?s? notes?|tl ?notes?|t\/n|author'?s? notes?|notes?)\s*[:：]?\s*$|^(translation notes?|tl ?notes?|author'?s? notes?)\s*[:：]/i;
+
+// Remove translator credits / disclaimers at the top and notes at the bottom.
+export function trimBoilerplate(blocks) {
+  let start = 0;
+  // Walk forward through separator-delimited header sections near the top.
+  for (let guard = 0; guard < 8; guard++) {
+    let sep = -1;
+    for (let i = start; i < Math.min(blocks.length, start + 40); i++) {
+      if (isSeparator(blocks[i].text)) { sep = i; break; }
+    }
+    if (sep === -1) break;
+    const section = blocks.slice(start, sep);
+    const looksLikeHeader = section.length === 0 || section.some(b => HEADER_HINT.test(b.text));
+    if (!looksLikeHeader) break;
+    start = sep + 1;
+  }
+  let end = blocks.length;
+  for (let i = start; i < blocks.length; i++) {
+    if (FOOTER_START.test(blocks[i].text)) { end = i; break; }
+  }
+  let out = blocks.slice(start, end);
+  // Drop trailing footnote lines ("[1] – ...") and leading/trailing separators.
+  while (out.length && (isSeparator(out.at(-1).text) || /^\[\d+\]/.test(out.at(-1).text))) out.pop();
+  while (out.length && isSeparator(out[0].text)) out.shift();
+  return out;
+}
+
+// ---------- dialogue classification ----------
+
+const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"' };
+// "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”"
+const LABELED = /^([^:：\[\]「」『』“”"\n]{1,40}?)\s*[:：]\s*([\[「『“"])([\s\S]*)$/;
+
+function unwrap(opener, body) {
+  const closer = CLOSERS[opener];
+  body = body.trim();
+  if (body.endsWith(closer)) body = body.slice(0, -closer.length);
+  return body.trim();
+}
+
+export function cleanText(t) {
+  return t.replace(/\[\d{1,2}\]/g, '').replace(/[ \t]+/g, ' ').trim();
+}
+
+export function classifyBlock(text) {
+  if (isSeparator(text)) return { type: 'break', text: '' };
+  // Bare section numbers ("1", "2" …) used as scene breaks on some translator sites.
+  if (/^\s*\d{1,3}\s*$/.test(text)) return { type: 'break', text: '' };
+  const t = cleanText(text);
+  const m = t.match(LABELED);
+  if (m && /\S/.test(m[1]) && !/^(https?|tl ?note|note)$/i.test(m[1].trim())) {
+    return { type: 'dialogue', speaker: m[1].trim(), text: unwrap(m[2], m[3]) };
+  }
+  // Unlabeled speech that is the whole paragraph: [—!]  /  “...”  /  「...」
+  const first = t[0];
+  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2) {
+    return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
+  }
+  return { type: 'narration', text: t };
+}
+
+export function blocksToSegments(blocks, { title } = {}) {
+  const segs = [];
+  // Drop leading lines that just repeat the chapter title (e.g. "Chapter 1:" / "The Unfamiliar Ceiling").
+  if (title) {
+    const norm = x => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    const nt = norm(title);
+    // Only look at the first few blocks; images/captions sometimes precede the title lines.
+    const head = blocks.slice(0, 5).filter(b => !/^h[1-3]$/.test(b.tag) && !(norm(b.text) && nt.includes(norm(b.text))));
+    blocks = [...head, ...blocks.slice(5)];
+  }
+  for (const b of blocks) {
+    // Some posts put several lines in one <p> separated by <br>.
+    for (const line of b.text.split('\n')) {
+      if (!line.trim()) continue;
+      const s = classifyBlock(line);
+      if (s.type === 'break' && (segs.length === 0 || segs.at(-1).type === 'break')) continue;
+      if (s.type !== 'break' && !s.text) continue;
+      // Stray punctuation-only narration ("! —", ". —") from inline formatting splits.
+      if (s.type === 'narration' && !/[\p{L}\p{N}]/u.test(s.text)) continue;
+      segs.push(s);
+    }
+  }
+  const nav = /^(next|previous|prev)\s+(chapter|part)\b|^(table of contents?|toc)$/i;
+  while (segs.length && (segs.at(-1).type === 'break' || (segs.at(-1).type === 'narration' && nav.test(segs.at(-1).text) && !/next part/i.test(segs.at(-1).text)))) segs.pop();
+  return segs.map((s, i) => ({ i, ...s }));
+}
+
+export function summarize(segments) {
+  const speakers = {};
+  let chars = 0;
+  for (const s of segments) {
+    chars += s.text.length;
+    if (s.type === 'dialogue') {
+      const k = s.speaker ?? '(unlabeled)';
+      speakers[k] = (speakers[k] ?? 0) + 1;
+    }
+  }
+  const dialogue = segments.filter(s => s.type === 'dialogue');
+  const labeled = dialogue.filter(s => s.speaker).length;
+  return { segments: segments.length, chars, speakers, labeledDialogueRatio: dialogue.length ? +(labeled / dialogue.length).toFixed(3) : null };
+}
+
+// Stable hash of the spoken content. Phase 5 keys generated audio on (chapterId, contentHash)
+// so audio is regenerated only when the translation text actually changes.
+export async function contentHash(segments) {
+  const norm = segments.map(s => `${s.type}|${s.speaker ?? ''}|${s.text}`).join('\n');
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(norm));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+}
+
+// ---------- table of contents ----------
+
+function slugOf(u) {
+  const p = new URL(u).pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+  return p.at(-1) ?? '';
+}
+
+export function chapterIdFor(u, pdfIndex) {
+  const url = new URL(u);
+  const host = url.hostname.replace(/^www\./, '');
+  if (url.pathname.endsWith('.pdf')) {
+    const base = url.pathname.split('/').pop().replace(/\.pdf$/, '');
+    return `pdf--${base}--${String(pdfIndex).padStart(3, '0')}`;
+  }
+  const slug = decodeURIComponent(slugOf(u)).replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  const prefix = host === 'witchculttranslation.com' ? 'wct' : host.split('.')[0];
+  return `${prefix}--${slug}`;
+}
+
+const SKIP_PATH = /\/(cdn-cgi|cut-content|table-of-content|re-zero-world-map|kotodama-translations|dmca|feed|wp-login|comments)\b|re-zero-10th-anniversary/;
+
+// Parse the Witch Cult "Table of Content" page into an ordered reading list.
+export function parseToc(html, baseUrl = 'https://witchculttranslation.com/table-of-content/') {
+  const body = (html.match(/<div class="entry-content[\s\S]*?<\/article>/) || [html])[0];
+  const re = /<h1[^>]*>([\s\S]*?)<\/h1>|<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const chapters = [];
+  const seen = new Set();
+  const pdfCounts = {};
+  let arc = null, phase = null, m;
+  while ((m = re.exec(body))) {
+    if (m[1] !== undefined) {
+      const h = stripTags(m[1]);
+      const a = h.match(/^Arc\s+(\d+)/i);
+      if (a) { arc = +a[1]; phase = null; }
+      const p = h.match(/^Phase\s+(\d+)/i);
+      if (p) phase = +p[1];
+      continue;
+    }
+    let href = decodeEntities(m[2]).trim();
+    let url;
+    try { url = new URL(href, baseUrl); } catch { continue; }
+    const host = url.hostname.replace(/^www\./, '');
+    if (!ALLOWED_HOSTS.includes(host)) continue;
+    if (url.pathname === '/' || SKIP_PATH.test(url.pathname)) continue;
+    const isPdf = url.pathname.endsWith('.pdf');
+    if (url.pathname.startsWith('/wp-content/') && !isPdf) continue;
+    const title = stripTags(m[3]).replace(/\s+/g, ' ');
+    if (!title) continue;
+    url.search = ''; url.hash = '';
+    const clean = url.toString();
+    // Arc from URL when possible (more reliable than heading position on this page).
+    const am = clean.match(/arc-(\d+)|vol-(\d+)|\/a(\d+)-/);
+    if (am) arc = +(am[1] ?? am[2] ?? am[3]);
+    let pdfIndex;
+    if (isPdf) { pdfCounts[clean] = (pdfCounts[clean] ?? 0) + 1; pdfIndex = pdfCounts[clean]; }
+    const id = chapterIdFor(clean, pdfIndex);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    chapters.push({
+      id, arc, phase: isPdf ? phase : null, title, url: clean, host,
+      kind: isPdf ? 'pdf' : host === 'witchculttranslation.com' ? 'wp-wct' : 'html',
+      ...(isPdf ? { pdfIndex } : {}),
+    });
+  }
+  chapters.forEach((c, i) => { c.order = i; });
+  return chapters;
+}
