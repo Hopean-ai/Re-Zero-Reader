@@ -405,7 +405,7 @@ export const PRESET_CAST = {
   },
   "Ezzo": {
    "voice": "en-US-Wavenet-D",
-   "pitch": 0,
+   "pitch": -6,
    "rate": 1
   },
   "Volcanica": {
@@ -506,7 +506,7 @@ export const PRESET_CAST = {
   },
   "Arch": {
    "voice": "en-US-Wavenet-D",
-   "pitch": 0,
+   "pitch": 8,
    "rate": 1
   },
   "Izmail": {
@@ -649,7 +649,7 @@ export const PRESET_CAST = {
   },
   "Young Man": {
    "voice": "en-US-Wavenet-D",
-   "pitch": 0,
+   "pitch": 6,
    "rate": 1
   },
   "Dynas": {
@@ -689,7 +689,7 @@ export const PRESET_CAST = {
   },
   "Chesha": {
    "voice": "en-US-Wavenet-D",
-   "pitch": 0,
+   "pitch": -4,
    "rate": 1,
    "aliases": [
     "Chisha"
