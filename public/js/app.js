@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-05.1';
+export const APP_VERSION = '2026-10-05.2';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -467,7 +467,7 @@ async function renderCloud() {
     <p class="note">"Also called" lists other names the text uses for a character (Abel for Vincent, Felis for Ferris). Their lines use this character's voice, so there's one profile to tune. Adding a name that has its own voice merges it here.</p>
     <div class="flex"><button class="small" id="cloudPreset">Apply preset cast</button><button class="small" id="cloudReset">Reset cloud cast to automatic</button><button class="small" id="cloudSelftest">Run setup test</button></div>
     <div id="selftestOut"></div>
-    <p class="note">The preset cast covers about 140 recurring characters and crowd labels from Arcs 4–10: narrator and cast on WaveNet (pitch keeps them distinct), nobles in British voices, Kararagi speakers in Australian voices, and Subaru, Emilia, Rem and Beatrice on Chirp 3: HD. Applying it replaces those characters' voices and keeps anyone else you've set. Changing a voice only regenerates chapters where that character speaks. The cloud cast syncs to your other devices.</p>
+    <p class="note">The preset cast covers about 140 recurring characters and crowd labels from Arcs 4–10: narrator and most of the cast on WaveNet, a few main characters on Neural2 (pitch keeps them distinct), nobles in British voices, Kararagi speakers in Australian voices, and Subaru, Emilia, Rem and Beatrice on Chirp 3: HD. Applying it replaces those characters' voices and keeps anyone else you've set. Changing a voice only regenerates chapters where that character speaks. The cloud cast syncs to your other devices.</p>
     <p class="note">Owner id for this sync code: <code style="user-select:all">${esc(ownerIdValue ?? '…')}</code></p>`;
   renderMeter(); renderCloudStatus();
 }
