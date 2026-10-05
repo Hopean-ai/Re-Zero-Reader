@@ -1,0 +1,14 @@
+{
+  "name": "rezero-reader",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev/server.mjs",
+    "test": "node scripts/smoke-test.mjs",
+    "convert-pdfs": "node scripts/convert-pdfs.mjs",
+    "deploy": "npx wrangler pages deploy public"
+  },
+  "devDependencies": {
+    "undici": "^7.30.0"
+  }
+}
