@@ -1,0 +1,315 @@
+// Phase 5: cloud voices. Plays server-generated chapter audio through a single <audio> element,
+// which (unlike device speech) keeps playing with the iPhone screen locked and shows lock-screen
+// controls. Same interface as Reader in speech.js so the app can switch engines freely.
+//
+// Generation is listening-driven: only the part being played plus a short lookahead (~3 parts,
+// ≈ 6–10 min) is generated, so stopping early doesn't spend characters on unheard text.
+
+import { silence, MOCK_FORMAT } from './mp3.js';
+import { CHARACTERS, hash } from './voices.js';
+
+export const voiceType = (name = '') => /Chirp3-HD/i.test(name) ? 'chirp3hd' : /Neural2/i.test(name) ? 'neural2' : /Wavenet/i.test(name) ? 'wavenet' : 'other';
+export const TYPE_LABEL = { wavenet: 'WaveNet', neural2: 'Neural2', chirp3hd: 'Chirp 3: HD' };
+export const supportsPitch = type => type === 'wavenet' || type === 'neural2';
+// Standout characters get Chirp 3: HD (most natural, no pitch control → each needs its own voice).
+export const STANDOUT = ['Subaru', 'Emilia', 'Rem', 'Beatrice'];
+const LOOKAHEAD = 3;
+const OFFSETS = [0, 2, -2, 4, -3, 1, -1, 5, -4, 3]; // semitones
+
+const silentUrl = (() => { let u; return () => u ??= URL.createObjectURL(new Blob([silence(MOCK_FORMAT, 0.25).bytes], { type: 'audio/mpeg' })); })();
+
+// ---------- automatic cloud casting (the updated voice plan) ----------
+const genderOf = name => {
+  const key = Object.keys(CHARACTERS).find(k => name === k || name.startsWith(k + ' ') || name.endsWith(' ' + k));
+  return key ? CHARACTERS[key] : '?';
+};
+const pickVoice = (pool, used, seed) => pool
+  .map((v, k) => ({ v, k: (k + seed) % pool.length }))
+  .sort((a, b) => (used(a.v.name) - used(b.v.name)) || (a.k - b.k))[0]?.v;
+
+export function cloudRoleDefaults(voices) {
+  const us = t => voices.filter(v => v.type === t && v.lang === 'en-US');
+  const any = t => voices.filter(v => v.type === t);
+  // Only WaveNet voices that have a Neural2 twin, so generation can overflow when WaveNet's free tier runs out.
+  const hasTwin = v => voices.some(x => x.name === v.name.replace('-Wavenet-', '-Neural2-'));
+  const wn = us('wavenet').filter(hasTwin).length ? us('wavenet').filter(hasTwin) : any('wavenet');
+  const n2 = us('neural2').length ? us('neural2') : any('neural2');
+  const narr = wn.find(v => v.gender === 'male') ?? wn[0] ?? n2[0];
+  // WaveNet and Neural2 voices with the same letter sound identical, so WaveNet (4× cheaper) is used everywhere.
+  const pool = wn.length ? wn : n2;
+  const dlg = pool.find(v => v.gender === 'female') ?? pool[0] ?? narr;
+  const unk = pool.find(v => v.gender === 'male' && v.name !== narr?.name) ?? pool[1] ?? dlg;
+  return {
+    narrator: { voice: narr?.name ?? '', pitch: 0, rate: 1 },
+    dialogue: { voice: dlg?.name ?? '', pitch: 0, rate: 1 },
+    unknown: { voice: unk?.name ?? '', pitch: -4, rate: 0.95 },
+  };
+}
+
+export function cloudAutoCast(name, voices, existing = {}, narratorVoice = '') {
+  const g = genderOf(name);
+  const want = g === 'c' ? 'female' : g === 'f' ? 'female' : g === 'm' ? 'male' : null;
+  const type = STANDOUT.includes(name) ? 'chirp3hd' : 'wavenet';
+  const twin = narratorVoice.replace('-Neural2-', '-Wavenet-');
+  const local = voices.filter(v => v.type === type && v.name !== narratorVoice && v.name !== twin
+    && (type !== 'wavenet' || voices.some(x => x.name === v.name.replace('-Wavenet-', '-Neural2-'))));
+  let pool = local.filter(v => v.lang === 'en-US' && (!want || v.gender === want));
+  if (!pool.length) pool = local.filter(v => !want || v.gender === want);
+  if (!pool.length) pool = local.length ? local : voices.filter(v => v.type === 'wavenet' || v.type === 'neural2');
+  const others = Object.entries(existing).filter(([n]) => n !== name).map(([, p]) => p);
+  const used = vn => others.filter(p => p.voice === vn).length;
+  const v = pickVoice(pool, used, hash(name));
+  if (!v) return { voice: '', pitch: 0, rate: 1, auto: true };
+  if (!supportsPitch(v.type)) return { voice: v.name, pitch: 0, rate: 1, auto: true };
+  const base = g === 'c' ? 3 : 0;
+  const taken = others.filter(p => p.voice === v.name).map(p => p.pitch ?? 0);
+  const off = OFFSETS.find(o => !taken.some(t => Math.abs(t - (base + o)) < 0.5)) ?? 0;
+  return { voice: v.name, pitch: base + off, rate: 1, auto: true };
+}
+
+// ---------- Opus + mixed parts ----------
+// Google only offers Chirp 3: HD MP3 at 32 kbps (muddy); Chirp lines are fetched as Ogg Opus instead
+// when this device can decode it (Safari 18.4+, Chrome, Firefox, Edge). Mixed parts are decoded here and
+// played as lossless 24 kHz PCM (WAV), which also makes starting at any line exact.
+const TINY_OPUS = 'T2dnUwACAAAAAAAAAABlo5ZTAAAAAIdu6hMBE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAAGWjllMBAAAAZb2i7wE9T3B1c1RhZ3MMAAAATGF2ZjYyLjMuMTAwAQAAAB0AAABlbmNvZGVyPUxhdmM2Mi4xMS4xMDAgbGlib3B1c09nZ1MABHgMAAAAAAAAZaOWUwIAAAC5WGAhBAcGBgYIC+Y7I6tgCAissw7GCAissw7GCAissw7G';
+let opusP = null;
+export function canDecodeOpus() {
+  return opusP ??= (async () => {
+    try {
+      const C = window.OfflineAudioContext || window.webkitOfflineAudioContext; if (!C) return false;
+      const bin = Uint8Array.from(atob(TINY_OPUS), c => c.charCodeAt(0));
+      const buf = await new C(1, 1, 24000).decodeAudioData(bin.buffer);
+      return buf.length > 0;
+    } catch { return false; }
+  })();
+}
+function wavHeader(dataBytes, rate) {
+  const h = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, k) => h.setUint8(o + k, c.charCodeAt(0)));
+  w(0, 'RIFF'); h.setUint32(4, 36 + dataBytes, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true);
+  h.setUint16(20, 1, true); h.setUint16(22, 1, true); h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true);
+  h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, dataBytes, true);
+  return h.buffer;
+}
+async function buildMixPcm(bytes, info) {
+  const C = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  const rate = info.rate || 24000, ctx = new C(1, 1, rate);
+  const out = new Float32Array(Math.ceil((info.duration + 0.5) * rate));
+  for (const s of info.segs) {
+    const buf = await ctx.decodeAudioData(bytes.slice(s.a, s.b).buffer);
+    const ch = buf.getChannelData(0), at = Math.round(s.t * rate);
+    for (let j = 0; j < ch.length && at + j < out.length; j++) out[at + j] += ch[j];   // padding overlaps are ~silence
+  }
+  const n = Math.ceil(info.duration * rate), pcm = new Int16Array(n);
+  for (let j = 0; j < n; j++) { const v = Math.max(-1, Math.min(1, out[j])); pcm[j] = v < 0 ? v * 0x8000 : v * 0x7fff; }
+  return { pcm: new Blob([pcm.buffer]), rate };
+}
+
+// ---------- per-chapter generation job ----------
+class Job {
+  constructor(player, chapter) { this.p = player; this.chapter = chapter; this.ready = new Map(); this.pending = new Map(); this.blobs = new Map(); }
+  init() {
+    return this.initP ??= Promise.resolve(this.p.planFor(this.chapter))
+      .then(async plan => this.p.post('/audio/plan', { chapterId: this.chapter.id, plan, rules: this.p.rules(), fmt: (await canDecodeOpus()) ? 2 : 1 }))
+      .then(r => { Object.assign(this, { id: r.job, parts: r.parts, size: r.size, chars: r.chars }); for (const x of r.ready) this.ready.set(x.k, x); this.p.status(this); this.p.onUsage?.(r.usage); return this; })
+      .catch(e => { this.initP = null; throw e; });
+  }
+  part(k) {
+    if (this.ready.has(k)) return Promise.resolve(this.ready.get(k));
+    if (!this.pending.has(k)) {
+      this.pending.set(k, this.p.post('/audio/batch', { job: this.id, part: k })
+        .then(info => { this.ready.set(k, info); this.pending.delete(k); this.p.status(this); return info; })
+        .catch(e => { this.pending.delete(k); throw e; }));
+    }
+    return this.pending.get(k);
+  }
+  blob(k) {
+    if (!this.blobs.has(k)) {
+      const mix = this.ready.get(k)?.kind === 'mix';
+      this.blobs.set(k, fetch(`${this.p.api}/audio/part/${this.id}/p${k}.${mix ? 'bin' : 'mp3'}?o=${encodeURIComponent(this.p.ownerId ?? '')}`)
+        .then(r => { if (!r.ok) throw new Error(`audio ${r.status}`); return mix ? r.arrayBuffer() : r.blob(); })
+        .then(b => mix ? buildMixPcm(new Uint8Array(b), this.ready.get(k)) : new Blob([b], { type: 'audio/mpeg' }))
+        .catch(e => { this.blobs.delete(k); throw e; }));
+    }
+    return this.blobs.get(k);
+  }
+  prefetch(from) {
+    for (let k = from; k < Math.min(this.parts, from + LOOKAHEAD); k++) this.part(k).then(() => k <= from + 1 && this.blob(k)).catch(() => {});
+  }
+  get readyCount() { return this.ready.size; }
+  dispose() { this.blobs.clear(); }
+}
+
+export class CloudPlayer {
+  constructor(opts) {
+    Object.assign(this, opts); // api, code(), planFor(ch), rules(), onIndex, onEnd, onState, onFallback, onStatus, onUsage, onNearEnd
+    this.items = []; this.pos = 0; this.playing = false; this.gen = 0; this._rate = 1;
+    this.jobs = new Map(); this.cur = null; this.switching = false; this.internalAt = 0;
+    const a = this.audio = new Audio();
+    a.preload = 'auto'; a.preservesPitch = true; a.setAttribute('playsinline', '');
+    a.addEventListener('timeupdate', () => this.tick());
+    a.addEventListener('ended', () => this.onPartEnded());
+    // Media events arrive asynchronously, so pauses we caused ourselves are recognized by time.
+    // Anything else (headphones unplugged, phone call, Siri) is an outside pause and is respected.
+    const ours = () => this.switching || Date.now() - this.internalAt < 1500;
+    a.addEventListener('pause', () => { if (this.playing && !a.ended && !ours()) { this.resumeAt = this.cur ? { pos: this.pos, cur: this.cur, t: a.currentTime } : null; this.gen++; this.setPlaying(false); } });
+    a.addEventListener('play', () => { if (!this.playing && this.cur && !ours()) this.setPlaying(true); });
+  }
+  get supported() { return true; }
+  get rate() { return this._rate; }
+  set rate(v) { this._rate = v; this.audio.playbackRate = v; }
+
+  async post(path, body) {
+    const r = await fetch(this.api + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': this.code() ?? '' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({ error: r.statusText }));
+    if (!r.ok || j.error) throw Object.assign(new Error(j.error === 'quota' ? `Free ${TYPE_LABEL[j.type] ?? j.type} characters for this month are used up` : j.error || r.statusText), { status: r.status, info: j });
+    return j;
+  }
+  status(job) { if (job === this.job) this.onStatus?.({ ready: job.readyCount, parts: job.parts, chars: job.chars }); }
+
+  jobFor(chapter) {
+    // Plan depends on current cast/rules; a fresh Job is created whenever load() is called again.
+    if (!this.jobs.has(chapter.id)) this.jobs.set(chapter.id, new Job(this, chapter));
+    return this.jobs.get(chapter.id);
+  }
+  load(items, pos = 0, chapter) {
+    this.stop();
+    this.items = items; this.pos = Math.min(Math.max(pos, 0), Math.max(items.length - 1, 0));
+    if (chapter) {
+      for (const [id, j] of this.jobs) if (id !== chapter.id && id !== chapter.nextId) { j.dispose(); this.jobs.delete(id); }
+      this.chapter = chapter; this.job = this.jobFor(chapter);
+    }
+  }
+  // Voices changed: drop old audio, and make the next play start fresh at the current line (not resume the old take).
+  invalidate() { for (const j of this.jobs.values()) j.dispose(); this.jobs.clear(); this.resumeAt = null; if (this.chapter) this.job = this.jobFor(this.chapter); }
+
+  play(from = this.pos) {
+    if (!this.items.length || !this.job) return;
+    this.stopSample();
+    const g = ++this.gen;
+    from = Math.min(Math.max(from, 0), this.items.length - 1);
+    const r = this.resumeAt; this.resumeAt = null;
+    if (r && r.pos === from && this.cur === r.cur && this.audio.src) { // resume mid-line (element keeps its position)
+      this.setPlaying(true);
+      this.switching = true;
+      this.audio.playbackRate = this._rate;
+      this.audio.play().catch(e => this.fail(g, e)).finally(() => { this.switching = false; });
+      return;
+    }
+    this.pos = from; this.setPlaying(true); this.onIndex?.(from, this.items[from]);
+    // iOS only lets audio start inside a tap; unlock the element synchronously, then load.
+    this.seeking = true; // ignore timeupdates from the old clip until the new position is playing
+    if (!this.unlocked) { this.switching = true; this.audio.src = silentUrl(); this.audio.play().catch(() => {}).finally(() => { this.switching = false; }); this.unlocked = true; }
+    this.startAt(g, from).catch(e => this.fail(g, e));
+  }
+  async startAt(g, p) {
+    this.busy(true);
+    const job = await this.job.init();
+    if (g !== this.gen) return;
+    await this.startPart(g, job, Math.floor(p / job.size), this.items[p]?.i);
+  }
+  async startPart(g, job, k, seekI) {
+    if (!job.ready.has(k)) this.quiet();
+    this.busy(true);
+    const info = await job.part(k);
+    const url = await job.blob(k);
+    if (g !== this.gen) return;
+    this.busy(false);
+    job.prefetch(k + 1);
+    if (k >= job.parts - 2) this.onNearEnd?.();
+    this.cur = { job, k, info };
+    const a = this.audio;
+    const line = seekI == null ? null : info.lines.find(l => l.i === seekI);
+    const byte = line?.byte ?? 0;
+    const key = `${job.id}/${k}@${line ? line.i : "start"}`;
+    this.switching = true; this.internalAt = Date.now();
+    try {
+      if (a.dataset.key !== key || a.ended || !a.src) {
+        // Start exactly at the line: a byte slice of the part (no time-seeking inside mixed-bitrate MP3).
+        // Mixed parts are PCM: a WAV header plus the samples from the line onward.
+        let blob;
+        if (url.pcm) { const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from); blob = new Blob([wavHeader(rest.size, url.rate), rest], { type: 'audio/wav' }); }
+        else blob = byte ? url.slice(byte, url.size, 'audio/mpeg') : url;
+        const src = URL.createObjectURL(blob);
+        if (this.srcUrl) URL.revokeObjectURL(this.srcUrl);
+        this.srcUrl = src; a.src = src; a.dataset.key = key;
+        this.offset = line?.start ?? 0;
+        await new Promise((res, rej) => { a.addEventListener('loadedmetadata', res, { once: true }); a.addEventListener('error', () => rej(new Error('audio failed to load')), { once: true }); });
+      } else a.currentTime = 0; // same slice: replay from its start
+      if (g !== this.gen) return;
+      a.playbackRate = this._rate;
+      await a.play();
+      this.seeking = false;
+    } finally { this.switching = false; this.internalAt = Date.now(); }
+  }
+  tick() {
+    if (!this.playing || !this.cur || this.seeking) return;
+    const t = this.audio.currentTime + (this.offset ?? 0), lines = this.cur.info.lines;
+    let cur = lines[0];
+    for (const l of lines) { if (l.start <= t + 0.05) cur = l; else break; }
+    const p = this.items.findIndex(s => s.i === cur.i);
+    if (p >= 0 && p !== this.pos) { this.pos = p; this.onIndex?.(p, this.items[p]); }
+  }
+  onPartEnded() {
+    if (!this.playing || !this.cur) return;
+    const { job, k } = this.cur;
+    if (k + 1 < job.parts) { const g = this.gen; this.startPart(g, job, k + 1, null).catch(e => this.fail(g, e)); }
+    else { this.setPlaying(false); this.cur = null; this.onEnd?.(); }
+  }
+  pause() { if (this.playing && this.cur) this.resumeAt = { pos: this.pos, cur: this.cur, t: this.audio.currentTime }; this.gen++; this.quiet(); this.setPlaying(false); this.stopSample(); this.busy(false); }
+  stop() { this.pause(); this.cur = null; this.resumeAt = null; }
+  toggle() { this.playing ? this.pause() : this.play(); }
+  seek(p) {
+    p = Math.min(Math.max(p, 0), this.items.length - 1);
+    if (this.playing) this.play(p); else { this.pos = p; this.onIndex?.(p, this.items[p]); }
+  }
+  step(d) { this.seek(this.pos + d); }
+  setPlaying(v) { if (this.playing !== v) { this.playing = v; this.onState?.(v); } }
+  // "Preparing audio…" for any wait (plan, generation, download/decoding, test clips). Shown after a
+  // short delay so instant loads don't flicker.
+  busy(on) {
+    clearTimeout(this.busyT);
+    if (on) { if (!this.busyOn) this.busyT = setTimeout(() => { this.busyOn = true; this.onBuffering?.(true); }, 200); }
+    else if (this.busyOn) { this.busyOn = false; this.onBuffering?.(false); }
+  }
+  // Test clips and chapter playback never overlap: starting either stops the other.
+  stopSample() {
+    this.sampleGen = (this.sampleGen ?? 0) + 1;
+    if (this.sampleEl && !this.sampleEl.paused) this.sampleEl.pause();
+  }
+  quiet() { this.internalAt = Date.now(); this.audio.pause(); }
+  fail(g, e) {
+    if (g !== this.gen) return;
+    this.quiet();
+    this.busy(false);
+    this.setPlaying(false);
+    this.onFallback?.(e);
+  }
+
+  // Warm the next chapter so auto-advance starts instantly (also on the lock screen).
+  prefetchChapter(chapter) {
+    if (!chapter || this.jobs.has(chapter.id) && this.jobs.get(chapter.id).initP) return;
+    const j = this.jobFor(chapter);
+    j.init().then(() => j.part(0)).then(() => j.blob(0)).catch(() => {});
+  }
+
+  async sample(text, prof) {
+    this.pause();                                   // also stops any earlier test clip
+    const tok = this.sampleGen;
+    // One reusable element, unlocked inside the tap (iOS only lets audio start from a gesture).
+    const el = this.sampleEl ??= Object.assign(new Audio(), { preload: 'auto' });
+    if (!this.sampleUnlocked) { el.src = silentUrl(); el.play().catch(() => {}); this.sampleUnlocked = true; }
+    this.busy(true);
+    try {
+      const enc = (await canDecodeOpus()) ? 'opus' : 'mp3';
+      const r = await fetch(this.api + '/audio/sample', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': this.code() ?? '' }, body: JSON.stringify({ text, ...prof, enc }) });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error === 'quota' ? 'Monthly free characters used up for this voice type' : j.error || r.statusText); }
+      const blob = await r.blob();
+      if (tok !== this.sampleGen || this.playing) return;   // superseded by playback or another test
+      if (this.sampleUrl) URL.revokeObjectURL(this.sampleUrl);
+      el.src = this.sampleUrl = URL.createObjectURL(blob);
+      el.playbackRate = 1;
+      await el.play();
+    } finally { if (tok === this.sampleGen) this.busy(false); }
+  }
+
+}
