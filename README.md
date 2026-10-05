@@ -121,7 +121,7 @@ Voices → **Cloud voices** → Read with: Cloud voices. Requires sync to be on 
   each clip's exact MP3 frame duration; no SSML `<mark>` timepoints needed (Chirp 3: HD doesn't support them).
 - **Hard cap**: a character meter per voice type per Google billing month (Pacific time) refuses any part that
   would cross 90% of the free tier (`CAP_MARGIN`), and the reader falls back to device voices with a message.
-  WaveNet is capped at 1M until your billing report confirms Google's 4M figure (`FREE_CAPS`).
+  WaveNet's free allowance is 4M characters per month (override per type with `FREE_CAPS`).
 - Lock: only sync codes whose owner id is listed in `OWNER_NS` can generate or play audio.
 - Setup test (Voices → Cloud voices → Run setup test): Neural2 pitch −6/+6, WaveNet +6, Chirp with and without
   a pitch request, plus the returned MP3 format.

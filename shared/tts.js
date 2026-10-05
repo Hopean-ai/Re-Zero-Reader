@@ -20,9 +20,8 @@ export const supportsPitch = type => ['wavenet', 'neural2', 'standard', 'polyglo
 // Only types in the updated plan are allowed (keeps costs predictable).
 export const ALLOWED_TYPES = ['wavenet', 'neural2', 'chirp3hd'];
 
-// Monthly free characters per type. WaveNet is 1M here (Google's pages disagree: 1M vs 4M);
-// override with env FREE_CAPS='{"wavenet":4000000}' once the billing report confirms.
-export const DEFAULT_FREE = { wavenet: 1_000_000, neural2: 1_000_000, chirp3hd: 1_000_000, standard: 4_000_000 };
+// Monthly free characters per type. WaveNet is 4M; override per type with env FREE_CAPS='{"wavenet":1000000}'.
+export const DEFAULT_FREE = { wavenet: 4_000_000, neural2: 1_000_000, chirp3hd: 1_000_000, standard: 4_000_000 };
 export function caps(env) {
   let over = {};
   try { over = env.FREE_CAPS ? JSON.parse(env.FREE_CAPS) : {}; } catch {}

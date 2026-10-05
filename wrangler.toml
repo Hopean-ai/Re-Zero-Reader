@@ -23,7 +23,7 @@ PARSER_VERSION = "1"
 
 BATCH_SIZE = "12"          # lines per generated part (keeps each request under Workers' 50-subrequest free limit)
 CAP_MARGIN = "0.9"         # stop generating at 90% of each free tier
-# FREE_CAPS = '{"wavenet":4000000}'   # raise WaveNet to 4M once your Google billing report confirms it
+# FREE_CAPS = '{"wavenet":4000000}'   # optional per-type override of monthly free characters (WaveNet defaults to 4M)
 
 # Phase 5: generated audio. Create with:
 #   npx wrangler r2 bucket create rezero-audio
