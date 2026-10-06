@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-05.4';
+export const APP_VERSION = '2026-10-06.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -191,6 +191,7 @@ const cloud = new CloudPlayer({
   api: API,
   code: () => sync.code,
   planFor: cloudPlanFor,
+  canHold: () => cloudOn(),
   rules: () => rules,
   onIndex: p => onIndex(p),
   onEnd: () => onChapterEnd(),
@@ -711,7 +712,9 @@ addEventListener('keydown', e => {
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
   const h = (a, f) => { try { ms.setActionHandler(a, f); } catch {} };
-  h('play', () => reader.play()); h('pause', () => reader.pause());
+  // While paused in the background the app keeps silence playing (cloud.js hold), so the lock screen may
+  // offer Pause; either button then means "resume".
+  h('play', () => reader.play()); h('pause', () => reader.playing ? reader.pause() : reader.play());
   h('nexttrack', () => $('#btnNextCh').click()); h('previoustrack', () => $('#btnPrevCh').click());
   h('seekforward', () => reader.step(1)); h('seekbackward', () => reader.step(-1));
 }

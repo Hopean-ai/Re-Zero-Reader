@@ -17,6 +17,12 @@ const LOOKAHEAD = 3;
 const OFFSETS = [0, 2, -2, 4, -3, 1, -1, 5, -4, 3]; // semitones
 
 const silentUrl = (() => { let u; return () => u ??= URL.createObjectURL(new Blob([silence(MOCK_FORMAT, 0.25).bytes], { type: 'audio/mpeg' })); })();
+const holdUrl = (() => { let u; return () => u ??= URL.createObjectURL(new Blob([silence(MOCK_FORMAT, 10).bytes], { type: 'audio/mpeg' })); })();
+// iOS suspends a Home Screen app a few seconds after its audio pauses in the background, and the lock-screen
+// Play button can't wake it again (WebKit bugs 198277, 261858). While paused in the background the element
+// keeps playing silence so the app stays awake; Play then starts the real audio again from the current line.
+const HOLD_MS = 30 * 60_000;
+const homeScreenApp = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 
 // ---------- automatic cloud casting (the updated voice plan) ----------
 const genderOf = name => {
@@ -145,7 +151,7 @@ class Job {
 
 export class CloudPlayer {
   constructor(opts) {
-    Object.assign(this, opts); // api, code(), planFor(ch), rules(), onIndex, onEnd, onState, onFallback, onStatus, onUsage, onNearEnd
+    Object.assign(this, opts); // api, code(), planFor(ch), rules(), canHold(), onIndex, onEnd, onState, onFallback, onStatus, onUsage, onNearEnd
     this.items = []; this.pos = 0; this.playing = false; this.gen = 0; this._rate = 1;
     this.jobs = new Map(); this.cur = null; this.switching = false; this.internalAt = 0;
     const a = this.audio = new Audio();
@@ -156,7 +162,8 @@ export class CloudPlayer {
     // Anything else (headphones unplugged, phone call, Siri) is an outside pause and is respected.
     const ours = () => this.switching || Date.now() - this.internalAt < 1500;
     a.addEventListener('pause', () => { if (this.playing && !a.ended && !ours()) { this.resumeAt = this.cur ? { pos: this.pos, cur: this.cur, t: a.currentTime } : null; this.gen++; this.setPlaying(false); } });
-    a.addEventListener('play', () => { if (!this.playing && this.cur && !ours()) this.setPlaying(true); });
+    a.addEventListener('play', () => { if (!this.playing && !this.held && this.cur && !ours()) this.setPlaying(true); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!this.playing) this.hold(); } else this.letGo(); });
   }
   get supported() { return true; }
   get rate() { return this._rate; }
@@ -189,10 +196,11 @@ export class CloudPlayer {
   play(from = this.pos) {
     if (!this.items.length || !this.job) return;
     this.stopSample();
+    const held = this.held; this.letGo(true); // held: silence keeps playing until the real audio replaces it
     const g = ++this.gen;
     from = Math.min(Math.max(from, 0), this.items.length - 1);
     const r = this.resumeAt; this.resumeAt = null;
-    if (r && r.pos === from && this.cur === r.cur && this.audio.src) { // resume mid-line (element keeps its position)
+    if (r && !held && r.pos === from && this.cur === r.cur && this.audio.src) { // resume mid-line (element keeps its position)
       this.setPlaying(true);
       this.switching = true;
       this.audio.playbackRate = this._rate;
@@ -260,8 +268,25 @@ export class CloudPlayer {
     if (k + 1 < job.parts) { const g = this.gen; this.startPart(g, job, k + 1, null).catch(e => this.fail(g, e)); }
     else { this.setPlaying(false); this.cur = null; this.onEnd?.(); }
   }
-  pause() { if (this.playing && this.cur) this.resumeAt = { pos: this.pos, cur: this.cur, t: this.audio.currentTime }; this.gen++; this.quiet(); this.setPlaying(false); this.stopSample(); this.busy(false); }
+  pause() { if (this.playing && this.cur) this.resumeAt = { pos: this.pos, cur: this.cur, t: this.audio.currentTime }; this.gen++; this.quiet(); this.setPlaying(false); this.stopSample(); this.busy(false); this.hold(); }
   stop() { this.pause(); this.cur = null; this.resumeAt = null; }
+  // Keep the app awake while paused in the background (see HOLD_MS). Runs inside the lock-screen Pause
+  // handler, which is what lets the element start playing silence there.
+  hold() {
+    if (this.canHold?.() === false) return this.letGo(); // device voices are in use
+    if (this.held || !this.unlocked || !document.hidden || !homeScreenApp()) return;
+    const a = this.audio;
+    this.held = true; this.resumeAt = null; // the clip is replaced, so Play restarts at the current line
+    this.switching = true; this.internalAt = Date.now();
+    a.loop = true; a.src = holdUrl(); delete a.dataset.key;
+    const t = this.holdT = setTimeout(() => this.letGo(), HOLD_MS);
+    a.play().catch(() => { if (this.holdT === t) this.letGo(); }).finally(() => { this.switching = false; this.internalAt = Date.now(); });
+  }
+  letGo(keepPlaying = false) {
+    if (!this.held) return;
+    this.held = false; clearTimeout(this.holdT); this.holdT = null; this.audio.loop = false;
+    if (!keepPlaying) this.quiet();
+  }
   toggle() { this.playing ? this.pause() : this.play(); }
   seek(p) {
     p = Math.min(Math.max(p, 0), this.items.length - 1);
