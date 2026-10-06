@@ -13,14 +13,18 @@ html { overflow-x: clip; }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
-body { font-family: var(--font-ui); min-height: 100dvh; }
+/* App shell: header, scrolling text, player stacked in a full-height column. The document itself never
+   scrolls, so nothing relies on position: fixed/sticky during scrolling. iOS draws fixed/sticky layers at a
+   stale offset while the page is being scrolled programmatically (follow-along) or after the screen was
+   locked, which left the player floating mid-screen while taps still landed on its real position. */
+html, body { height: 100%; overflow: hidden; }
+body { font-family: var(--font-ui); height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Top bar */
-.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: .25rem;
-  padding: calc(.4rem + var(--safe-t)) .5rem .4rem; background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.top { flex: none; position: relative; z-index: 5; display: flex; align-items: center; gap: .25rem;
+  padding: calc(.4rem + var(--safe-t)) .5rem .4rem; background: var(--bg); border-bottom: 1px solid var(--line); }
 .where { flex: 1; min-width: 0; text-align: center; line-height: 1.2; }
 .where .arc { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
 .where .ttl { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -29,7 +33,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .icon:disabled { opacity: .3; }
 
 /* Reading column */
-.reader { max-width: 40rem; margin: 0 auto; overflow-wrap: anywhere; padding: 1.5rem 1.25rem calc(11rem + var(--safe-b));
+.scroller { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; }
+.reader { max-width: 40rem; margin: 0 auto; overflow-wrap: anywhere; padding: 1.5rem 1.25rem 30vh;
   font-family: var(--font-body); font-size: var(--fs); line-height: 1.65; }
 .reader h1 { font-weight: normal; font-size: 1.45em; line-height: 1.3; margin: .5rem 0 1.75rem; text-wrap: balance; }
 .reader p { margin: 0 0 .85em; padding: .1em .5em; margin-left: -.5em; margin-right: -.5em; border-radius: 6px; cursor: pointer; transition: background .2s; }
@@ -45,8 +50,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .btn.primary { background: var(--accent); color: var(--bg); border-color: transparent; font-weight: 600; }
 
 /* Player */
-.player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: color-mix(in srgb, var(--panel) 96%, transparent);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--line); padding-bottom: var(--safe-b); }
+.player { flex: none; position: relative; z-index: 5; background: var(--panel); border-top: 1px solid var(--line); padding-bottom: var(--safe-b); }
 .progress { height: 3px; background: var(--line); }
 .progress .bar { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 .controls { display: flex; justify-content: center; align-items: center; gap: .5rem; padding: .5rem 0 .1rem; }

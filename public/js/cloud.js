@@ -135,6 +135,10 @@ class Job {
   prefetch(from) {
     for (let k = from; k < Math.min(this.parts, from + LOOKAHEAD); k++) this.part(k).then(() => k <= from + 1 && this.blob(k)).catch(() => {});
   }
+  // Mixed parts are kept as decoded PCM (~3 MB a minute), so a whole chapter adds up to 100+ MB. iOS
+  // answers that kind of memory pressure by stopping playback and dropping painted layers, so only the
+  // part before, the current one and the lookahead are kept; anything else is downloaded again if needed.
+  evict(k) { for (const key of this.blobs.keys()) if (key < k - 1 || key > k + LOOKAHEAD) this.blobs.delete(key); }
   get readyCount() { return this.ready.size; }
   dispose() { this.blobs.clear(); }
 }
@@ -217,6 +221,7 @@ export class CloudPlayer {
     job.prefetch(k + 1);
     if (k >= job.parts - 2) this.onNearEnd?.();
     this.cur = { job, k, info };
+    job.evict(k);
     const a = this.audio;
     const line = seekI == null ? null : info.lines.find(l => l.i === seekI);
     const byte = line?.byte ?? 0;

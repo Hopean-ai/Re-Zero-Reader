@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-05.2';
+export const APP_VERSION = '2026-10-06.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -260,11 +260,23 @@ function render() {
 }
 
 let lastNow = null, saveTimer = null, userScrolledAt = 0;
+// Centers a line in the text area (between the header and the player). Smooth only for short hops while
+// the app is on screen; while it's hidden (screen locked, cloud audio still playing) nothing scrolls and
+// the current line is snapped into place when the app comes back.
+const scroller = $('#scroller');
+function scrollToLine(el, smooth = false) {
+  const box = scroller.getBoundingClientRect(), r = el.getBoundingClientRect();
+  const off = r.height > box.height * 0.8 ? 16 : (box.height - r.height) / 2; // long paragraphs: show their start
+  const top = Math.max(0, scroller.scrollTop + r.top - box.top - off);
+  smooth = smooth && Math.abs(top - scroller.scrollTop) < box.height * 1.5;
+  scroller.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
+}
+const following = () => settings.follow && Date.now() - userScrolledAt > 4000;
 function onIndex(p) {
   const el = elByPos[p];
   lastNow?.classList.remove('now');
   if (el) { el.classList.add('now'); lastNow = el; }
-  if (el && settings.follow && Date.now() - userScrolledAt > 4000) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (el && following() && document.visibilityState === 'visible') scrollToLine(el, true);
   const total = items.length - 1;
   $('#bar').style.width = `${total > 0 ? (p / total) * 100 : 0}%`;
   $('#lineInfo').textContent = `Line ${Math.max(p, 0)} of ${total}`;
@@ -294,8 +306,8 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   if (pos < 0) pos = 0;
   reader.load(items, pos);
   onIndex(pos);
-  if (pos === 0) window.scrollTo(0, 0);
-  else elByPos[pos]?.scrollIntoView({ block: 'center' });
+  if (pos === 0) scroller.scrollTop = 0;
+  else if (elByPos[pos]) scrollToLine(elByPos[pos]);
   if (autoplay || wasPlaying) reader.play(items[pos]?.silent ? pos + 1 : pos);
   markTocCurrent();
   setTimeout(() => sync.flush(), 1500); // chapter changes sync promptly
@@ -656,6 +668,7 @@ async function wake(on) {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
+  if (lastNow && following()) scrollToLine(lastNow);
   if (deviceReader.playing) { wake(true); if (!speechSynthesis.speaking) deviceReader.play(deviceReader.pos); }
 });
 
