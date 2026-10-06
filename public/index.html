@@ -13,6 +13,23 @@
 <link rel="apple-touch-icon" href="icons/icon-180.png?v=2">
 <link rel="stylesheet" href="styles.css">
 <script src="config.js"></script>
+<script>
+// iPhone Home Screen apps report 100vh/100dvh short by about the status bar's height, which left a band
+// under the player. A full-screen app is exactly the screen's size, so use that (skipped in Safari's
+// browser UI and in iPad split views, where the app really is smaller than the screen).
+(function () {
+  const fit = () => {
+    const root = document.documentElement.style;
+    const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+    const land = matchMedia('(orientation: landscape)').matches;
+    const w = land ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    const h = land ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+    if (standalone && innerWidth === w && innerHeight < h) root.setProperty('--app-h', h + 'px');
+    else root.removeProperty('--app-h');
+  };
+  fit(); addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 300));
+})();
+</script>
 </head>
 <body>
 <header class="top">
