@@ -191,8 +191,8 @@ export const PRESET_CAST = {
    "rate": 1
   },
   "Olbart": {
-   "voice": "en-US-Wavenet-D",
-   "pitch": -2,
+   "voice": "en-AU-Wavenet-D",
+   "pitch": -3,
    "rate": 1
   },
   "Wilhelm": {
