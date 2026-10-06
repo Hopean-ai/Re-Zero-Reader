@@ -209,8 +209,8 @@ export const PRESET_CAST = {
    ]
   },
   "Yorna": {
-   "voice": "en-US-Wavenet-C",
-   "pitch": 2,
+   "voice": "en-GB-Wavenet-N",
+   "pitch": -2,
    "rate": 1
   },
   "Frederica": {
