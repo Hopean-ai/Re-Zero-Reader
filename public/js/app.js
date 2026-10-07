@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-06.4';
+export const APP_VERSION = '2026-10-07.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -490,11 +490,18 @@ function cloudRef(key) {
 }
 let cloudEditTimer;
 const cloudEdited = () => { saveSettings(); clearTimeout(cloudEditTimer); cloudEditTimer = setTimeout(() => { sync.touch('cloud'); cloud.invalidate(); cloudStatus = null; renderCloudStatus(); }, 600); };
+// Alias edits apply right away (no debounce): synced at once, both cast lists redrawn, and if this
+// chapter's speakers now map to different profiles, playback restarts at the current line with them.
 $('#cloudPanel').addEventListener('change', e => {
   if (!('alias' in e.target.dataset)) return;
   const key = e.target.closest('.row').dataset.key;
+  const before = speakersIn(chapter).map(canonical).join('\n');
   const retired = setAliases(key, parseAliases(e.target.value));
-  cloudEdited(); renderCloud();
+  const affected = speakersIn(chapter).map(canonical).join('\n') !== before;
+  clearTimeout(cloudEditTimer); saveSettings(); sync.touch('cloud'); cloud.invalidate(); cloudStatus = null;
+  if (affected && deviceReader.playing) deviceReader.play(deviceReader.pos);
+  if (affected && cloud.playing) cloud.play(cloud.pos);
+  renderCloud(); renderCast();
   if (retired.length) toast(`${retired.join(', ')} now ${retired.length > 1 ? 'use' : 'uses'} ${key}'s voice`);
 });
 $('#cloudPanel').addEventListener('input', e => {
