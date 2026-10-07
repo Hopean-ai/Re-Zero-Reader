@@ -802,6 +802,11 @@ export const PRESET_CAST = {
    "pitch": -2,
    "rate": 1,
    "auto": true
+  },
+  "Miles": {
+   "voice": "en-US-Chirp3-HD-Achird",
+   "pitch": 0,
+   "rate": 1
   }
  }
 };
