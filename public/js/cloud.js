@@ -210,7 +210,8 @@ export class CloudPlayer {
     this.pos = from; this.setPlaying(true); this.onIndex?.(from, this.items[from]);
     // iOS only lets audio start inside a tap; unlock the element synchronously, then load.
     this.seeking = true; // ignore timeupdates from the old clip until the new position is playing
-    if (!this.unlocked) { this.switching = true; this.audio.src = silentUrl(); this.audio.play().catch(() => {}).finally(() => { this.switching = false; }); this.unlocked = true; }
+    // Silence keeps the element playing while the audio is prepared, so locking the phone meanwhile doesn't stop it.
+    this.bridge().catch(() => {}); this.unlocked = true;
     this.startAt(g, from).catch(e => this.fail(g, e));
   }
   async startAt(g, p) {
@@ -220,7 +221,7 @@ export class CloudPlayer {
     await this.startPart(g, job, Math.floor(p / job.size), this.items[p]?.i);
   }
   async startPart(g, job, k, seekI) {
-    if (!job.ready.has(k)) this.quiet();
+    if (!job.ready.has(k)) this.bridge().catch(() => {});
     this.busy(true);
     const info = await job.part(k);
     const url = await job.blob(k);
@@ -244,7 +245,7 @@ export class CloudPlayer {
         else blob = byte ? url.slice(byte, url.size, 'audio/mpeg') : url;
         const src = URL.createObjectURL(blob);
         if (this.srcUrl) URL.revokeObjectURL(this.srcUrl);
-        this.srcUrl = src; a.src = src; a.dataset.key = key;
+        this.srcUrl = src; a.loop = false; a.src = src; a.dataset.key = key;
         this.offset = line?.start ?? 0;
         await new Promise((res, rej) => { a.addEventListener('loadedmetadata', res, { once: true }); a.addEventListener('error', () => rej(new Error('audio failed to load')), { once: true }); });
       } else a.currentTime = 0; // same slice: replay from its start
@@ -275,17 +276,24 @@ export class CloudPlayer {
   hold() {
     if (this.canHold?.() === false) return this.letGo(); // turned off in Settings, or device voices are in use
     if (this.held || !this.unlocked || !document.hidden || !homeScreenApp()) return;
-    const a = this.audio;
     this.held = true; this.resumeAt = null; // the clip is replaced, so Play restarts at the current line
-    this.switching = true; this.internalAt = Date.now();
-    a.loop = true; a.src = holdUrl(); delete a.dataset.key;
     const t = this.holdT = setTimeout(() => this.letGo(), HOLD_MS);
-    a.play().catch(() => { if (this.holdT === t) this.letGo(); }).finally(() => { this.switching = false; this.internalAt = Date.now(); });
+    this.bridge().catch(() => { if (this.holdT === t) this.letGo(); });
   }
   letGo(keepPlaying = false) {
     if (!this.held) return;
-    this.held = false; clearTimeout(this.holdT); this.holdT = null; this.audio.loop = false;
-    if (!keepPlaying) this.quiet();
+    this.held = false; clearTimeout(this.holdT); this.holdT = null;
+    if (!keepPlaying) { this.audio.loop = false; this.quiet(); }
+  }
+  // Loop silence on the element. iOS only lets audio start inside a tap (or lock-screen button) and freezes a
+  // Home Screen app soon after its audio stops in the background, so an element that keeps playing is what lets
+  // the real audio start later with the phone locked. Called from inside the tap; the real clip replaces it.
+  bridge() {
+    const a = this.audio;
+    if (a.loop && !a.paused) return Promise.resolve(); // already playing silence
+    this.switching = true; this.internalAt = Date.now();
+    a.loop = true; a.src = holdUrl(); delete a.dataset.key;
+    return a.play().finally(() => { this.switching = false; this.internalAt = Date.now(); });
   }
   toggle() { this.playing ? this.pause() : this.play(); }
   seek(p) {
