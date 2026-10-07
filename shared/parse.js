@@ -63,6 +63,9 @@ export function trimBoilerplate(blocks) {
     if (!looksLikeHeader) break;
     start = sep + 1;
   }
+  // An inline "TL Note: …" placed before the story is part of the header, not the start of the footer
+  // (otherwise the footer cut below would discard the whole chapter).
+  while (start < blocks.length && FOOTER_START.test(blocks[start].text) && /[:：]\s*\S/.test(blocks[start].text)) start++;
   let end = blocks.length;
   for (let i = start; i < blocks.length; i++) {
     if (FOOTER_START.test(blocks[i].text)) { end = i; break; }
