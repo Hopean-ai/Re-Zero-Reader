@@ -12,12 +12,12 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-06.3';
+export const APP_VERSION = '2026-10-07.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
 const DEFAULTS = {
-  rate: 1, fontSize: 19, theme: 'dark', deviceSpeedTrim: 1, deviceCal2: {}, follow: true, autoAdvance: true, announceTitle: true, wakeLock: true,
+  rate: 1, fontSize: 19, theme: 'dark', deviceSpeedTrim: 1, deviceCal2: {}, follow: true, autoAdvance: true, announceTitle: true, wakeLock: true, lockResume: true,
   roles: { narrator: null, dialogue: null, unknown: null }, // {voiceURI, pitch, rate}
   cast: {},                                                // name → {voiceURI, pitch, rate, auto}
   engine: 'device',                                        // 'device' | 'cloud' (per device)
@@ -191,7 +191,7 @@ const cloud = new CloudPlayer({
   api: API,
   code: () => sync.code,
   planFor: cloudPlanFor,
-  canHold: () => cloudOn(),
+  canHold: () => settings.lockResume && cloudOn(),
   rules: () => rules,
   onIndex: p => onIndex(p),
   onEnd: () => onChapterEnd(),
@@ -598,6 +598,8 @@ function renderSettings() {
     <div class="field">Read chapter titles aloud <input type="checkbox" data-s="announceTitle" ${s.announceTitle ? 'checked' : ''}></div>
     <div class="field">Keep screen awake while reading <input type="checkbox" data-s="wakeLock" ${s.wakeLock ? 'checked' : ''}></div>
     <p class="note">On iPhone, device voices stop when the screen locks. Keeping the screen awake avoids that, or switch to cloud voices (Voices → Cloud voices), which keep playing with the screen locked.</p>
+    <div class="field">Keep lock-screen Play working after a pause <input type="checkbox" data-s="lockResume" ${s.lockResume ? 'checked' : ''}></div>
+    <p class="note">iPhone Home Screen app with cloud voices: iOS freezes the app shortly after you pause with the phone locked, and Play on the lock screen then does nothing. With this on, silence keeps playing while paused (up to 30 minutes) so Play works; it resumes from the start of the line. Uses a little battery.</p>
     <p class="note">Tap any paragraph to jump there. Keyboard: Space play/pause, ← → line, Shift+← → chapter.</p>
     <div class="group-title">Sync between devices</div>
     <div id="syncBox"></div>`;

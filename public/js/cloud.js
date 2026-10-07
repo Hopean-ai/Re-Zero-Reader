@@ -273,7 +273,7 @@ export class CloudPlayer {
   // Keep the app awake while paused in the background (see HOLD_MS). Runs inside the lock-screen Pause
   // handler, which is what lets the element start playing silence there.
   hold() {
-    if (this.canHold?.() === false) return this.letGo(); // device voices are in use
+    if (this.canHold?.() === false) return this.letGo(); // turned off in Settings, or device voices are in use
     if (this.held || !this.unlocked || !document.hidden || !homeScreenApp()) return;
     const a = this.audio;
     this.held = true; this.resumeAt = null; // the clip is replaced, so Play restarts at the current line
