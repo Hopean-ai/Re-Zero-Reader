@@ -177,7 +177,7 @@ export const PRESET_CAST = {
   },
   "Heinkel": {
    "voice": "en-GB-Wavenet-O",
-   "pitch": 2,
+   "pitch": -6,
    "rate": 1
   },
   "Medium": {
