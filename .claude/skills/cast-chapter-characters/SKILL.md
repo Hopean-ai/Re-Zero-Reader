@@ -28,10 +28,23 @@ If `todo` is empty, stop and report that nothing needed casting (and why, e.g. a
 no speaker labels). If `voices` fails (audio locked for this code), use only voice names that already
 appear in the cloud cast.
 
-## 2. Classify each `todo` speaker
+## 2. Read the whole chapter first
 
-Read `.routine/chapter.txt` around that speaker's lines, and use your knowledge of Re:Zero. Put each
-one in exactly one category:
+Before classifying anyone, read `.routine/chapter.txt` from start to finish (use Read with offset/limit
+for long chapters until you have seen every line). Do not work from the speaker list or from a few
+lines around each speaker. For every `todo` speaker, note from the chapter:
+- how the narration introduces and describes them (name, title, appearance, age, "he"/"she"),
+- who they are revealed to be, and whether narration or other characters call them by another name,
+- how they talk: tone, manner, emotional state, who they talk to,
+- the line numbers that show each of these.
+
+The chapter is the main evidence. Use your knowledge of Re:Zero only to fill gaps the chapter leaves
+(for example a canon age or accent), never to override what this chapter says. When the two disagree,
+follow the chapter and mention it in the report.
+
+## 3. Classify each `todo` speaker
+
+Put each one in exactly one category, based on what you found in step 2:
 
 **A. Alias of an existing cast member.** Another name for someone who already has a profile in the
 cloud cast (profile names and their `aliases`): a disguise or false name (Abel → Vincent), an epithet
@@ -53,7 +66,7 @@ canon; if you're unsure, don't alias. Mention it as a possible alias in the repo
 Combined labels such as "Rem & Subaru": alias of the first-named character if they have a profile
 (category A), otherwise treat the first-named character by B.
 
-## 3. Apply the changes to the copy of `value.cast`
+## 4. Apply the changes to the copy of `value.cast`
 
 **A.** Append the name to the owner's `aliases` (create the list if needed). If the name had its own
 profile, delete that profile and move its aliases to the owner too. A name may be listed under only one
@@ -63,10 +76,12 @@ profile and must not also be a profile name.
 - WaveNet only: a name from `.routine/voices.json` (`en-US|GB|AU-Wavenet-*`, all with a Neural2 twin).
   Never `en-US-Wavenet-B`, and never the narrator's voice (`value.roles.narrator.voice`, or its
   WaveNet/Neural2 same-letter twin).
-- Voice gender matches the character's canon sex. Children of either sex: a female voice.
+- Voice gender matches the character's sex as the chapter shows it (canon if the chapter doesn't).
+  Children of either sex: a female voice.
 - Accent like the preset: nobles, royalty and Vollachian/Lugunican aristocracy `en-GB`; Kararagi
   dialect speakers `en-AU`; everyone else `en-US`.
-- Pitch (semitones, −20 to 20) and rate (0.85–1.15) from age and affect. Starting points:
+- Pitch (semitones, −20 to 20) and rate (0.85–1.15) from the age and affect the chapter shows
+  (how they're described and how they speak). Starting points:
   child +3 to +6; teen +1 to +3; adult −2 to +2; elderly −3 to −5 with rate 0.9–0.95; huge or monstrous
   −5 to −8. Then adjust for affect: lively, cheerful or excitable +1 and rate 1.05–1.1; calm, cold or
   dignified rate 0.95; menacing or gruff −1 to −2.
@@ -80,7 +95,7 @@ the female profile, and for the group profile a voice that differs from both of 
 so crowds don't sound like a single extra. There must be exactly one of each. If the name had its own
 (automatic) profile, delete it.
 
-## 4. Save
+## 5. Save
 
 Write the edited `{roles, cast}` to `.routine/new-cloud.json`, then:
 
@@ -94,6 +109,7 @@ fresh copy (once). Then run `candidates` again: every speaker you handled should
 
 ## Report
 
-A short list grouped by category: A `name → owner`; B `name: voice, pitch, rate (sex, age, affect)`;
+A short list grouped by category, each with the chapter line numbers that support it:
+A `name → owner`; B `name: voice, pitch, rate (sex, age, affect)`;
 C `name → Male/Female Unnamed Character or Group of Unnamed Characters` (note any profile you created and any guessed gender);
 plus possible aliases you didn't apply. Mention the chapter title.
