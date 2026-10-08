@@ -31,19 +31,17 @@ export const PRESET_CAST = {
     "Abel",
     "Masked man",
     "Bianca",
-    "Danseuse"
+    "Danseus",
+    "Abel & Vincent"
    ]
-  },
-  "Everyone": {
-   "voice": "en-US-Wavenet-E",
-   "pitch": 0,
-   "rate": 1,
-   "auto": true
   },
   "Berstetz": {
    "voice": "en-GB-Wavenet-O",
    "pitch": -4,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Old Man"
+   ]
   },
   "Goz": {
    "voice": "en-US-Wavenet-J",
@@ -53,7 +51,10 @@ export const PRESET_CAST = {
   "Ubilk": {
    "voice": "en-US-Wavenet-J",
    "pitch": 2,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Delicate Man"
+   ]
   },
   "Cecilus": {
    "voice": "en-US-Neural2-I",
@@ -95,7 +96,10 @@ export const PRESET_CAST = {
   "Idra": {
    "voice": "en-US-Wavenet-J",
    "pitch": 4,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Rust-Haired Man"
+   ]
   },
   "Garfiel": {
    "voice": "en-US-Neural2-I",
@@ -113,7 +117,10 @@ export const PRESET_CAST = {
   "Otto": {
    "voice": "en-US-Neural2-D",
    "pitch": 4,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Grey-Haired Man"
+   ]
   },
   "Ram": {
    "voice": "en-US-Neural2-C",
@@ -338,11 +345,6 @@ export const PRESET_CAST = {
    "pitch": 0,
    "rate": 1
   },
-  "Man": {
-   "voice": "en-US-Wavenet-J",
-   "pitch": 0,
-   "rate": 1
-  },
   "Mizelda": {
    "voice": "en-US-Wavenet-E",
    "pitch": 0,
@@ -378,11 +380,6 @@ export const PRESET_CAST = {
    "pitch": 0,
    "rate": 1
   },
-  "Woman": {
-   "voice": "en-US-Wavenet-C",
-   "pitch": 2,
-   "rate": 1
-  },
   "Kafma": {
    "voice": "en-US-Wavenet-D",
    "pitch": 2,
@@ -396,12 +393,15 @@ export const PRESET_CAST = {
   "Elsa": {
    "voice": "en-US-Wavenet-H",
    "pitch": 0,
-   "rate": 1
+   "rate": 1.4
   },
   "Hiain": {
    "voice": "en-US-Wavenet-I",
    "pitch": -2,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Lizardman"
+   ]
   },
   "Ezzo": {
    "voice": "en-US-Wavenet-D",
@@ -415,11 +415,6 @@ export const PRESET_CAST = {
    "aliases": [
     "Divine Dragon"
    ]
-  },
-  "Girl": {
-   "voice": "en-US-Wavenet-G",
-   "pitch": 4,
-   "rate": 1
   },
   "Rachins": {
    "voice": "en-US-Wavenet-J",
@@ -457,7 +452,10 @@ export const PRESET_CAST = {
   "Weitz": {
    "voice": "en-US-Wavenet-D",
    "pitch": -2,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Tattooed Man"
+   ]
   },
   "Daphne": {
    "voice": "en-US-Wavenet-E",
@@ -549,11 +547,6 @@ export const PRESET_CAST = {
    "pitch": 1,
    "rate": 1
   },
-  "Shopkeeper": {
-   "voice": "en-US-Wavenet-I",
-   "pitch": 0,
-   "rate": 1
-  },
   "Ryuzu": {
    "voice": "en-US-Wavenet-G",
    "pitch": 3,
@@ -582,11 +575,6 @@ export const PRESET_CAST = {
    "pitch": 0,
    "rate": 1
   },
-  "Soldier": {
-   "voice": "en-US-Wavenet-I",
-   "pitch": 2,
-   "rate": 1
-  },
   "Joshua": {
    "voice": "en-GB-Wavenet-B",
    "pitch": 0,
@@ -600,11 +588,6 @@ export const PRESET_CAST = {
   "Miklotov": {
    "voice": "en-GB-Wavenet-O",
    "pitch": -2,
-   "rate": 1
-  },
-  "Guard": {
-   "voice": "en-US-Wavenet-D",
-   "pitch": 2,
    "rate": 1
   },
   "Satella": {
@@ -647,11 +630,6 @@ export const PRESET_CAST = {
    "pitch": -4,
    "rate": 1
   },
-  "Young Man": {
-   "voice": "en-US-Wavenet-D",
-   "pitch": 6,
-   "rate": 1
-  },
   "Dynas": {
    "voice": "en-US-Wavenet-J",
    "pitch": 2,
@@ -685,7 +663,10 @@ export const PRESET_CAST = {
   "Rem": {
    "voice": "en-US-Chirp3-HD-Sulafat",
    "pitch": 0,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "…Rem had said"
+   ]
   },
   "Chesha": {
    "voice": "en-US-Wavenet-D",
@@ -695,111 +676,27 @@ export const PRESET_CAST = {
     "Chisha"
    ]
   },
-  "Little Girl": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": 0,
-   "rate": 1,
-   "auto": true
-  },
-  "Snake Witchbeast": {
-   "voice": "en-US-Wavenet-F",
-   "pitch": 2,
-   "rate": 1,
-   "auto": true
-  },
-  "Imperial Soldier": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": 1,
-   "rate": 1,
-   "auto": true,
-   "aliases": [
-    "Imperial Soldiers"
-   ]
-  },
-  "Other Imperial Soldiers": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": -1,
-   "rate": 1,
-   "auto": true
-  },
-  "People of Shudraq": {
-   "voice": "en-US-Wavenet-F",
-   "pitch": 1,
-   "rate": 1,
-   "auto": true
-  },
-  "Barkeeper": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": 5,
-   "rate": 1,
-   "auto": true
-  },
-  "Large Man": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": -4,
-   "rate": 1,
-   "auto": true
-  },
-  "Customer": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": 3,
-   "rate": 1,
-   "auto": true,
-   "aliases": [
-    "Customers"
-   ]
-  },
   "Botecliffe": {
    "voice": "en-US-Wavenet-F",
    "pitch": 3,
    "rate": 1,
    "auto": true
   },
-  "Gate guard": {
-   "voice": "en-US-Wavenet-F",
-   "pitch": 0,
+  "Oxman": {
+   "voice": "en-US-Wavenet-E",
+   "pitch": 2,
    "rate": 1,
    "auto": true
   },
-  "Rem & Subaru": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": 0,
+  "Rhinoman": {
+   "voice": "en-US-Wavenet-E",
+   "pitch": 4,
    "rate": 1,
    "auto": true
   },
-  "Subordinate": {
-   "voice": "en-US-Wavenet-F",
-   "pitch": 0,
-   "rate": 1,
-   "auto": true
-  },
-  "Everyone else": {
-   "voice": "en-US-Wavenet-A",
-   "pitch": 0,
-   "rate": 1,
-   "auto": true
-  },
-  "Audience": {
-   "voice": "en-US-Wavenet-H",
-   "pitch": -3,
-   "rate": 1,
-   "auto": true
-  },
-  "General": {
-   "voice": "en-US-Wavenet-F",
-   "pitch": 0,
-   "rate": 1,
-   "auto": true
-  },
-  "Bearded General": {
+  "Mariuli": {
    "voice": "en-US-Wavenet-G",
-   "pitch": -2,
-   "rate": 1,
-   "auto": true
-  },
-  "Shudraqian": {
-   "voice": "en-US-Wavenet-C",
-   "pitch": -2,
+   "pitch": -3,
    "rate": 1,
    "auto": true
   },
@@ -807,6 +704,17 @@ export const PRESET_CAST = {
    "voice": "en-US-Chirp3-HD-Achird",
    "pitch": 0,
    "rate": 1
+  },
+  "Male Unnamed Character": {
+   "voice": "en-US-Wavenet-A",
+   "pitch": 0,
+   "rate": 1,
+   "aliases": [
+    "Gladiator",
+    "Strong Gladiator",
+    "Another Gladiator",
+    "Gladiator Beast"
+   ]
   }
  }
 };
