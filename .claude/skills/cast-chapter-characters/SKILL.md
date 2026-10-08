@@ -1,6 +1,6 @@
 ---
 name: cast-chapter-characters
-description: Cast every speaker in the sync account's current chapter who isn't in the preset cast (alias of an existing character, new named character, or generic unnamed character) and save the result to that account's cloud cast. Use when asked to cast or sort out new characters in the chapter being read.
+description: Cast every speaker in the sync account's current chapter who isn't in the preset cast (alias of an existing character, new named character, group of characters, or generic unnamed character) and save the result to that account's cloud cast. Use when asked to cast or sort out new characters in the chapter being read.
 ---
 
 # Cast the current chapter's new characters into the account's cloud cast
@@ -24,7 +24,8 @@ node scripts/reader-api.mjs voices --out .routine/voices.json
 - `.routine/cloud.json`: `{updatedAt, value: {roles, cast}}`, the account's cloud cast. Edit a copy of
   `value`; keep `updatedAt` for the save.
 
-If `todo` is empty, stop and report that nothing needed casting (and why, e.g. an Arc 1–3 chapter with
+If `todo` is empty and the cast has no `"Group of Unnamed Characters"` profile to rename (step 4), stop
+and report that nothing needed casting (and why, e.g. an Arc 1–3 chapter with
 no speaker labels). If `voices` fails (audio locked for this code), use only voice names that already
 appear in the cloud cast.
 
@@ -55,18 +56,24 @@ canon; if you're unsure, don't alias. Mention it as a possible alias in the repo
 **B. Named character not yet in the cast.** A proper name (or a title that functions as one, like
 "the Sword Saint" for a character with no profile).
 
-**C. Generic unnamed character.** A role or description with no identity: "Man", "Boy", "Old Woman",
-"Soldier", "Merchant", "Guard". It goes to one of three generic profiles:
-- **Group of Unnamed Characters** when the label is several people speaking together: plurals and
-  crowds such as "Soldiers", "Villagers", "Crowd", "Everyone", "Everyone else", "The men".
-- **Male Unnamed Character** or **Female Unnamed Character** for a single person. Decide from the label,
-  or from the chapter (pronouns, context) when the label is neutral. If the chapter truly doesn't say,
-  use male and say so in the report.
-
-Combined labels such as "Rem & Subaru": alias of the first-named character if they have a profile
-(category A), otherwise treat the first-named character by B.
+**C. Group or generic unnamed speaker.** It goes to one of three shared profiles:
+- **Group of Characters** when the label stands for more than one person speaking at once, named or
+  not: plurals and crowds ("Soldiers", "Villagers", "Crowd", "Everyone", "Everyone else", "The men"),
+  and combined labels that join several speakers ("Rem & Subaru", "Garfiel and Otto",
+  "Anastasia and the others"). Check the chapter: if the line is really spoken by one person (for
+  example a plural label used for a single shout that the narration gives to one soldier), treat it as
+  that one person instead.
+- **Male Unnamed Character** or **Female Unnamed Character** for a single person with no identity, a
+  role or description such as "Man", "Boy", "Old Woman", "Soldier", "Merchant", "Guard". Decide from the
+  label, or from the chapter (pronouns, context) when the label is neutral. If the chapter truly doesn't
+  say, use male and say so in the report.
 
 ## 4. Apply the changes to the copy of `value.cast`
+
+First, if the cast has a profile named `"Group of Unnamed Characters"` (the old name), rename it to
+`"Group of Characters"`, keeping its voice, pitch, rate and aliases. If `"Group of Characters"` already
+exists too, move the old profile's aliases onto it and delete the old one. Do this even when no speaker
+in this chapter is a group, and mention it in the report.
 
 **A.** Append the name to the owner's `aliases` (create the list if needed). If the name had its own
 profile, delete that profile and move its aliases to the owner too. A name may be listed under only one
@@ -89,7 +96,7 @@ profile and must not also be a profile name.
   semitones of each other; across the whole cast, prefer the least-used suitable voices.
 
 **C.** Add the name to the `aliases` of `"Male Unnamed Character"`, `"Female Unnamed Character"` or
-`"Group of Unnamed Characters"`. If that profile doesn't exist, create it first (WaveNet, en-US, pitch 0,
+`"Group of Characters"`. If that profile doesn't exist, create it first (WaveNet, en-US, pitch 0,
 rate 1, following the B rules for voice choice): a male voice for the male profile, a female voice for
 the female profile, and for the group profile a voice that differs from both of the others (any gender)
 so crowds don't sound like a single extra. There must be exactly one of each. If the name had its own
@@ -111,5 +118,5 @@ fresh copy (once). Then run `candidates` again: every speaker you handled should
 
 A short list grouped by category, each with the chapter line numbers that support it:
 A `name → owner`; B `name: voice, pitch, rate (sex, age, affect)`;
-C `name → Male/Female Unnamed Character or Group of Unnamed Characters` (note any profile you created and any guessed gender);
+C `name → Male/Female Unnamed Character or Group of Characters` (note any profile you created and any guessed gender);
 plus possible aliases you didn't apply. Mention the chapter title.
