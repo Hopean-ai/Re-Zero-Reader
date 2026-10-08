@@ -1,7 +1,6 @@
 ---
 name: preset-from-cloud
 description: Make the app's default (preset) cloud cast match the cloud cast synced for the sync code in REZERO_SYNC_CODE, then commit and deploy. Use when asked to update, refresh or sync the preset/default cast from the cloud settings.
-disable-model-invocation: true
 ---
 
 # Update the preset cast from the account's cloud cast

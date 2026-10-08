@@ -1,7 +1,6 @@
 ---
 name: cast-chapter-characters
 description: Cast every speaker in the sync account's current chapter who isn't in the preset cast (alias of an existing character, new named character, or generic unnamed character) and save the result to that account's cloud cast. Use when asked to cast or sort out new characters in the chapter being read.
-disable-model-invocation: true
 ---
 
 # Cast the current chapter's new characters into the account's cloud cast
