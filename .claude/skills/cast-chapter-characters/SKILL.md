@@ -43,9 +43,12 @@ canon; if you're unsure, don't alias. Mention it as a possible alias in the repo
 "the Sword Saint" for a character with no profile).
 
 **C. Generic unnamed character.** A role or description with no identity: "Man", "Boy", "Old Woman",
-"Soldier", "Merchant", "Guard", "Soldiers". Decide male or female from the label, or from the chapter
-(pronouns, context) when the label is neutral. If the chapter truly doesn't say, use male and say so
-in the report.
+"Soldier", "Merchant", "Guard". It goes to one of three generic profiles:
+- **Group of Unnamed Characters** when the label is several people speaking together: plurals and
+  crowds such as "Soldiers", "Villagers", "Crowd", "Everyone", "Everyone else", "The men".
+- **Male Unnamed Character** or **Female Unnamed Character** for a single person. Decide from the label,
+  or from the chapter (pronouns, context) when the label is neutral. If the chapter truly doesn't say,
+  use male and say so in the report.
 
 Combined labels such as "Rem & Subaru": alias of the first-named character if they have a profile
 (category A), otherwise treat the first-named character by B.
@@ -70,9 +73,11 @@ profile and must not also be a profile name.
 - Keep characters distinguishable: within this chapter, no two speakers on the same voice within 2
   semitones of each other; across the whole cast, prefer the least-used suitable voices.
 
-**C.** Add the name to the `aliases` of `"Male Unnamed Character"` or `"Female Unnamed Character"`.
-If that profile doesn't exist, create it first (WaveNet, en-US, matching gender, pitch 0, rate 1,
-following the B rules for voice choice). There must be exactly one of each. If the name had its own
+**C.** Add the name to the `aliases` of `"Male Unnamed Character"`, `"Female Unnamed Character"` or
+`"Group of Unnamed Characters"`. If that profile doesn't exist, create it first (WaveNet, en-US, pitch 0,
+rate 1, following the B rules for voice choice): a male voice for the male profile, a female voice for
+the female profile, and for the group profile a voice that differs from both of the others (any gender)
+so crowds don't sound like a single extra. There must be exactly one of each. If the name had its own
 (automatic) profile, delete it.
 
 ## 4. Save
@@ -90,5 +95,5 @@ fresh copy (once). Then run `candidates` again: every speaker you handled should
 ## Report
 
 A short list grouped by category: A `name → owner`; B `name: voice, pitch, rate (sex, age, affect)`;
-C `name → Male/Female Unnamed Character` (note any profile you created and any guessed gender);
+C `name → Male/Female Unnamed Character or Group of Unnamed Characters` (note any profile you created and any guessed gender);
 plus possible aliases you didn't apply. Mention the chapter title.
