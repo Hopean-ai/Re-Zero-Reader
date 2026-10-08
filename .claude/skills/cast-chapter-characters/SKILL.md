@@ -1,0 +1,95 @@
+---
+name: cast-chapter-characters
+description: Cast every speaker in the sync account's current chapter who isn't in the preset cast (alias of an existing character, new named character, or generic unnamed character) and save the result to that account's cloud cast. Use when asked to cast or sort out new characters in the chapter being read.
+disable-model-invocation: true
+---
+
+# Cast the current chapter's new characters into the account's cloud cast
+
+Works on the account for the sync code in `REZERO_SYNC_CODE`. Changes go ONLY to that account's
+synced `cloud` field (through the live app's `/api/sync`). Do not edit `public/js/presets.js`, do not
+commit anything, and never print or log the sync code.
+
+## 1. Gather
+
+```
+node scripts/reader-api.mjs candidates --dir .routine
+node scripts/reader-api.mjs voices --out .routine/voices.json
+```
+
+`candidates` finds the chapter from the account's reading position and writes:
+- `.routine/candidates.json`: `todo` = speakers to handle (with line counts; `autoProfile` set when the
+  app already gave them an automatic placeholder voice), `skipped` = speakers already covered
+  (in the preset cast, already an alias, or already given their own profile). Leave skipped ones alone.
+- `.routine/chapter.txt`: the whole chapter, one numbered line each, dialogue as `Speaker: text`.
+- `.routine/cloud.json`: `{updatedAt, value: {roles, cast}}`, the account's cloud cast. Edit a copy of
+  `value`; keep `updatedAt` for the save.
+
+If `todo` is empty, stop and report that nothing needed casting (and why, e.g. an Arc 1–3 chapter with
+no speaker labels). If `voices` fails (audio locked for this code), use only voice names that already
+appear in the cloud cast.
+
+## 2. Classify each `todo` speaker
+
+Read `.routine/chapter.txt` around that speaker's lines, and use your knowledge of Re:Zero. Put each
+one in exactly one category:
+
+**A. Alias of an existing cast member.** Another name for someone who already has a profile in the
+cloud cast (profile names and their `aliases`): a disguise or false name (Abel → Vincent), an epithet
+or description the text uses while the identity is known or soon revealed ("Masked man"), a nickname,
+a spelling or quote variant ("Reinhardt", "‘Subaru’"). Needs real evidence from the chapter or clear
+canon; if you're unsure, don't alias. Mention it as a possible alias in the report and use B or C.
+
+**B. Named character not yet in the cast.** A proper name (or a title that functions as one, like
+"the Sword Saint" for a character with no profile).
+
+**C. Generic unnamed character.** A role or description with no identity: "Man", "Boy", "Old Woman",
+"Soldier", "Merchant", "Guard", "Soldiers". Decide male or female from the label, or from the chapter
+(pronouns, context) when the label is neutral. If the chapter truly doesn't say, use male and say so
+in the report.
+
+Combined labels such as "Rem & Subaru": alias of the first-named character if they have a profile
+(category A), otherwise treat the first-named character by B.
+
+## 3. Apply the changes to the copy of `value.cast`
+
+**A.** Append the name to the owner's `aliases` (create the list if needed). If the name had its own
+profile, delete that profile and move its aliases to the owner too. A name may be listed under only one
+profile and must not also be a profile name.
+
+**B.** Add a profile `{ "voice", "pitch", "rate" }` with no `auto` flag:
+- WaveNet only: a name from `.routine/voices.json` (`en-US|GB|AU-Wavenet-*`, all with a Neural2 twin).
+  Never `en-US-Wavenet-B`, and never the narrator's voice (`value.roles.narrator.voice`, or its
+  WaveNet/Neural2 same-letter twin).
+- Voice gender matches the character's canon sex. Children of either sex: a female voice.
+- Accent like the preset: nobles, royalty and Vollachian/Lugunican aristocracy `en-GB`; Kararagi
+  dialect speakers `en-AU`; everyone else `en-US`.
+- Pitch (semitones, −20 to 20) and rate (0.85–1.15) from age and affect. Starting points:
+  child +3 to +6; teen +1 to +3; adult −2 to +2; elderly −3 to −5 with rate 0.9–0.95; huge or monstrous
+  −5 to −8. Then adjust for affect: lively, cheerful or excitable +1 and rate 1.05–1.1; calm, cold or
+  dignified rate 0.95; menacing or gruff −1 to −2.
+- Keep characters distinguishable: within this chapter, no two speakers on the same voice within 2
+  semitones of each other; across the whole cast, prefer the least-used suitable voices.
+
+**C.** Add the name to the `aliases` of `"Male Unnamed Character"` or `"Female Unnamed Character"`.
+If that profile doesn't exist, create it first (WaveNet, en-US, matching gender, pitch 0, rate 1,
+following the B rules for voice choice). There must be exactly one of each. If the name had its own
+(automatic) profile, delete it.
+
+## 4. Save
+
+Write the edited `{roles, cast}` to `.routine/new-cloud.json`, then:
+
+```
+node scripts/reader-api.mjs put-cloud .routine/new-cloud.json --expect <updatedAt from .routine/cloud.json>
+```
+
+It validates the cast (voices, pitch/rate ranges, one owner per alias) and refuses if the cloud cast
+changed since it was read. If refused because it changed, run step 1 again and redo the changes on the
+fresh copy (once). Then run `candidates` again: every speaker you handled should now be skipped.
+
+## Report
+
+A short list grouped by category: A `name → owner`; B `name: voice, pitch, rate (sex, age, affect)`;
+C `name → Male/Female Unnamed Character` (note any profile you created and any guessed gender);
+plus possible aliases you didn't apply. Mention the chapter title.
