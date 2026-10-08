@@ -8,7 +8,7 @@
 //
 // Environment:
 //   REZERO_SYNC_CODE   the sync code, as shown in Settings → Sync (dashes and case don't matter)
-//   READER_URL         site origin, default https://rezero-reader.pages.dev
+//   READER_URL         site origin, default https://rezero-reader-aew.pages.dev
 //
 // Commands (all write nothing unless stated):
 //   check                         confirm the code works; list synced fields and their timestamps
@@ -44,7 +44,7 @@ if (proxied && !process.env.NODE_USE_ENV_PROXY) {
   }
 }
 
-const BASE = (process.env.READER_URL || 'https://rezero-reader.pages.dev').replace(/\/+$/, '');
+const BASE = (process.env.READER_URL || 'https://rezero-reader-aew.pages.dev').replace(/\/+$/, '');
 const API = BASE + '/api';
 // Same rules as the app (public/js/sync.js normalizeCode, public/js/app.js UNKNOWN).
 export const normalizeCode = c => c.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(.{4})(?=.)/g, '$1-');
