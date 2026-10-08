@@ -112,6 +112,10 @@ Voices → **Cloud voices** → Read with: Cloud voices. Requires sync to be on 
   auto-advance work as with device voices. Speed changes don't regenerate anything (playbackRate).
 - Voice plan: narrator WaveNet, main cast Neural2 (pitch keeps characters distinct), Subaru/Emilia/Rem/Beatrice
   on Chirp 3: HD (no pitch control, so each gets its own voice). Every row is editable; the cloud cast syncs.
+- Characters not in the cloud cast get an automatic voice kept on that device only (`cloudAuto` in local
+  settings, never synced). They're listed under **Auto-cast in this chapter** with **Add to cast**; adding one,
+  or editing its voice or aliases, moves it into the synced cast. Every section of the tab is collapsible and
+  remembers whether it's open (per device).
 - Aliases: each cast row has **Also called**, a comma-separated list of other names the text uses for that
   character (Abel → Vincent, Felis/Felix → Ferris). Those lines use the row's voice (cloud and device) and
   colour, so there's one profile to tune. Adding a name that had its own voice merges it into the row. Stored

@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-07.5';
+export const APP_VERSION = '2026-10-08.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -22,6 +22,8 @@ const DEFAULTS = {
   cast: {},                                                // name → {voiceURI, pitch, rate, auto}
   engine: 'device',                                        // 'device' | 'cloud' (per device)
   cloud: { roles: { narrator: null, dialogue: null, unknown: null }, cast: {} }, // synced: {voice, pitch(st), rate}
+  cloudAuto: {},                                           // per device: automatic cloud profiles not yet added to the cast
+  cloudOpen: {},                                           // per device: which Cloud voices sections are expanded
 };
 
 let settings, rules, compiled, toc = null, chapter = null, items = [], voices = [], voiceByURI = new Map();
@@ -96,6 +98,7 @@ function setAliases(name, list) {
   for (let k = 0; k < want.length; k++) {
     const a = want[k];
     if (cast[a]) { (cast[a].aliases ?? []).forEach(add); delete cast[a]; retired.push(a); }
+    delete settings.cloudAuto[a];
   }
   for (const [n, p] of Object.entries(cast)) {
     if (n === name || !p.aliases) continue;
@@ -173,10 +176,20 @@ async function ensureOwnerId() {
   return ownerIdValue;
 }
 function cloudRole(name) { return settings.cloud.roles[name] ?? cloudRoleDefaults(cloudVoices ?? [])[name]; }
+// A character not in the cast gets an automatic profile kept on this device only (settings.cloudAuto).
+// It joins the synced cast when added with "Add to cast" or edited.
 function cloudCastFor(name) {
   name = canonical(name);
-  if (!settings.cloud.cast[name]) { settings.cloud.cast[name] = cloudAutoCast(name, cloudVoices ?? [], settings.cloud.cast, cloudRole('narrator').voice); saveSettings(); sync.touch('cloud'); }
-  return settings.cloud.cast[name];
+  const cast = settings.cloud.cast, auto = settings.cloudAuto;
+  if (cast[name]) return cast[name];
+  if (!auto[name]) { auto[name] = cloudAutoCast(name, cloudVoices ?? [], { ...auto, ...cast }, cloudRole('narrator').voice); saveSettings(); }
+  return auto[name];
+}
+function addToCloudCast(name) {
+  const p = settings.cloudAuto[name];
+  if (!p || settings.cloud.cast[name]) return;
+  settings.cloud.cast[name] = p; delete settings.cloudAuto[name];
+  saveSettings(); sync.touch('cloud');
 }
 const speakersIn = ch => Object.keys(ch?.stats?.speakers ?? {}).filter(n => n !== '(unlabeled)' && !UNKNOWN.test(n));
 async function cloudPlanFor(ch) {
@@ -434,9 +447,10 @@ function cloudVoiceOptions(sel) {
 }
 function cloudRow(key, label, prof, count, color) {
   const type = voiceType(prof.voice), pitchOk = supportsPitch(type);
+  const uncast = !key.startsWith('role:') && !settings.cloud.cast[key];
   return `<div class="row" data-key="${esc(key)}">
     <div class="name" style="color:${color ?? 'inherit'}">${esc(label)}${count ? `<small>${count} lines</small>` : ''}<small class="badge t-${type}">${TYPE_LABEL[type] ?? type}</small>${prof.auto ? '<small>auto</small>' : ''}</div>
-    <button class="small" data-act="ctest">Test</button>
+    <span class="acts">${uncast ? '<button class="small" data-act="cadd">Add to cast</button>' : ''}<button class="small" data-act="ctest">Test</button></span>
     <div class="sub">
       <select data-c="voice">${cloudVoiceOptions(prof.voice)}</select>
       <label class="mini" ${pitchOk ? '' : 'title="Chirp 3: HD voices have no pitch control"'}>Pitch <input type="range" min="-10" max="10" step="1" value="${pitchOk ? prof.pitch ?? 0 : 0}" data-c="pitch" ${pitchOk ? '' : 'disabled'}></label>
@@ -444,6 +458,9 @@ function cloudRow(key, label, prof, count, color) {
       ${key.startsWith('role:') ? '' : `<label class="mini aliases">Also called <input type="text" data-alias value="${esc((prof.aliases ?? []).join(', '))}" placeholder="other names in the text, comma-separated" list="speakerNames" autocomplete="off" spellcheck="false"></label>`}
     </div></div>`;
 }
+const CLOUD_OPEN = { month: true, roles: true, here: true, auto: true, others: false };
+const cloudSection = (id, title, body) =>
+  `<details data-sec="${id}" ${settings.cloudOpen[id] ?? CLOUD_OPEN[id] ? 'open' : ''}><summary class="group-title" style="cursor:pointer">${title}</summary>${body}</details>`;
 async function renderCloud() {
   const panel = $('#cloudPanel');
   if (!sync.enabled) {
@@ -460,6 +477,7 @@ async function renderCloud() {
   const counts = speakerCounts(chapter);
   const here = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   here.forEach(([n]) => cloudCastFor(n));
+  const inCast = here.filter(([n]) => settings.cloud.cast[n]), autoHere = here.filter(([n]) => !settings.cloud.cast[n]);
   const others = Object.keys(settings.cloud.cast).filter(n => !(n in counts) && canonical(n) === n).sort();
   const names = [...new Set([...speakersIn(chapter), ...Object.keys(settings.cloud.cast)])].sort();
   panel.innerHTML = `
@@ -468,14 +486,15 @@ async function renderCloud() {
       <label><input type="radio" name="engine" value="cloud" ${settings.engine === 'cloud' ? 'checked' : ''}> Cloud voices</label></span></div>
     ${cloudVoices.provider === 'mock' ? '<p class="note" style="color:#d9a441">Test mode: no Google key is set on the server, so generated audio is silent but correctly timed.</p>' : ''}
     <p class="note" id="cloudStatus"></p>
-    <div class="group-title">This month</div><div id="cloudMeter"></div>
-    <div class="group-title">Roles</div>
-    ${cloudRow('role:narrator', 'Narrator', cloudRole('narrator'))}
-    ${cloudRow('role:dialogue', 'Dialogue without a name', cloudRole('dialogue'))}
-    ${cloudRow('role:unknown', '“???” and unnamed voices', cloudRole('unknown'))}
-    <div class="group-title">In this chapter</div>
-    ${here.length ? here.map(([n, k]) => cloudRow(n, n, settings.cloud.cast[n], k, speakerColor(n))).join('') : '<p class="note">No named speakers in this chapter.</p>'}
-    ${others.length ? `<details><summary class="group-title" style="cursor:pointer">Other characters (${others.length})</summary>${others.map(n => cloudRow(n, n, settings.cloud.cast[n], 0, speakerColor(n))).join('')}</details>` : ''}
+    ${cloudSection('month', 'This month', '<div id="cloudMeter"></div>')}
+    ${cloudSection('roles', 'Roles', cloudRow('role:narrator', 'Narrator', cloudRole('narrator'))
+      + cloudRow('role:dialogue', 'Dialogue without a name', cloudRole('dialogue'))
+      + cloudRow('role:unknown', '“???” and unnamed voices', cloudRole('unknown')))}
+    ${cloudSection('here', `In this chapter (${inCast.length})`, inCast.length ? inCast.map(([n, k]) => cloudRow(n, n, settings.cloud.cast[n], k, speakerColor(n))).join('')
+      : `<p class="note">${here.length ? 'No one in this chapter is in the cast yet.' : 'No named speakers in this chapter.'}</p>`)}
+    ${autoHere.length ? cloudSection('auto', `Auto-cast in this chapter (${autoHere.length})`, `<p class="note">Not in the cast yet: these voices were picked automatically and are kept on this device only. Add one to the cast to keep it and sync it to your other devices; editing a voice adds it too.</p>`
+      + autoHere.map(([n, k]) => cloudRow(n, n, settings.cloudAuto[n], k, speakerColor(n))).join('')) : ''}
+    ${others.length ? cloudSection('others', `Other characters (${others.length})`, others.map(n => cloudRow(n, n, settings.cloud.cast[n], 0, speakerColor(n))).join('')) : ''}
     <datalist id="speakerNames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
     <p class="note">"Also called" lists other names the text uses for a character (Abel for Vincent, Felis for Ferris). Their lines use this character's voice, so there's one profile to tune. Adding a name that has its own voice merges it here.</p>
     <div class="flex"><button class="small" id="cloudPreset">Apply preset cast</button><button class="small" id="cloudReset">Reset cloud cast to automatic</button><button class="small" id="cloudSelftest">Run setup test</button></div>
@@ -486,15 +505,21 @@ async function renderCloud() {
 }
 function cloudRef(key) {
   if (key.startsWith('role:')) { const r = key.slice(5); settings.cloud.roles[r] ??= { ...cloudRole(r) }; return settings.cloud.roles[r]; }
-  return settings.cloud.cast[key];
+  return settings.cloud.cast[key] ?? settings.cloudAuto[key];
 }
 let cloudEditTimer;
 const cloudEdited = () => { saveSettings(); clearTimeout(cloudEditTimer); cloudEditTimer = setTimeout(() => { sync.touch('cloud'); cloud.invalidate(); cloudStatus = null; renderCloudStatus(); }, 600); };
 // Alias edits apply right away (no debounce): synced at once, both cast lists redrawn, and if this
 // chapter's speakers now map to different profiles, playback restarts at the current line with them.
+$('#cloudPanel').addEventListener('toggle', e => {
+  const id = e.target.dataset?.sec;
+  if (!id || settings.cloudOpen[id] === e.target.open) return;
+  settings.cloudOpen[id] = e.target.open; saveSettings();
+}, true);                                    // toggle doesn't bubble
 $('#cloudPanel').addEventListener('change', e => {
   if (!('alias' in e.target.dataset)) return;
   const key = e.target.closest('.row').dataset.key;
+  addToCloudCast(key);
   const before = speakersIn(chapter).map(canonical).join('\n');
   const retired = setAliases(key, parseAliases(e.target.value));
   const affected = speakersIn(chapter).map(canonical).join('\n') !== before;
@@ -506,7 +531,9 @@ $('#cloudPanel').addEventListener('change', e => {
 });
 $('#cloudPanel').addEventListener('input', e => {
   const f = e.target.dataset.c; if (!f) return;
-  const row = e.target.closest('.row'), prof = cloudRef(row.dataset.key);
+  const row = e.target.closest('.row');
+  if (!row.dataset.key.startsWith('role:') && !settings.cloud.cast[row.dataset.key]) { addToCloudCast(row.dataset.key); row.querySelector('[data-act="cadd"]')?.remove(); }
+  const prof = cloudRef(row.dataset.key);
   prof[f] = f === 'voice' ? e.target.value : +e.target.value;
   if (f === 'voice' && !supportsPitch(voiceType(prof.voice))) prof.pitch = 0;
   delete prof.auto; cloudEdited();
@@ -542,10 +569,11 @@ $('#cloudPanel').addEventListener('click', async e => {
     if (!confirm('Apply the preset cast? This replaces the narrator, dialogue and ??? voices and about 140 characters. Characters not in the preset keep their current voices.')) return;
     const mine = settings.cloud.cast, preset = structuredClone(PRESET_CAST.cast);
     settings.cloud = { roles: structuredClone(PRESET_CAST.roles), cast: { ...mine, ...preset } };
+    for (const n of Object.keys(preset)) delete settings.cloudAuto[n];
     for (const [n, p] of Object.entries(preset)) if (p.aliases || mine[n]?.aliases) setAliases(n, [...(p.aliases ?? []), ...(mine[n]?.aliases ?? [])]);
     aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Preset cast applied'); return;
   }
-  if (e.target.id === 'cloudReset') { settings.cloud = structuredClone(DEFAULTS.cloud); aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Cloud cast reset'); return; }
+  if (e.target.id === 'cloudReset') { settings.cloud = structuredClone(DEFAULTS.cloud); settings.cloudAuto = {}; aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Cloud cast reset'); return; }
   if (e.target.id === 'cloudSelftest') {
     const out = $('#selftestOut'); out.innerHTML = '<p class="note">Running… (uses about 300 characters)</p>';
     try {
@@ -557,6 +585,7 @@ $('#cloudPanel').addEventListener('click', async e => {
     return;
   }
   if (e.target.dataset.act === 'ctest') cloudTest(e.target.closest('.row').dataset.key);
+  if (e.target.dataset.act === 'cadd') { const key = e.target.closest('.row').dataset.key; addToCloudCast(key); renderCloud(); toast(`${key} added to the cast`); }
 });
 
 // ---------- pronunciation tab ----------
