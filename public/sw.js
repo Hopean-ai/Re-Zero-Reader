@@ -1,5 +1,5 @@
 // Service worker: app shell offline + previously opened chapters readable offline.
-const SHELL = 'rzr-shell-v16';
+const SHELL = 'rzr-shell-v17';
 const DATA = 'rzr-data-v1';
 const SHELL_FILES = ['./', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest', 'js/app.js', 'js/speech.js', 'js/text.js', 'js/voices.js', 'js/store.js', 'js/sync.js', 'js/cloud.js', 'js/presets.js', 'js/mp3.js', 'icons/icon.svg', 'icons/icon-192.png'];
 

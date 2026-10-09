@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Re:Zero Reader</title>
 <meta name="theme-color" content="#121418">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,7 +16,9 @@
 <script>
 // iPhone Home Screen apps report 100vh/100dvh short by about the status bar's height, which left a band
 // under the player. A full-screen app is exactly the screen's size, so use that (skipped in Safari's
-// browser UI and in iPad split views, where the app really is smaller than the screen).
+// browser UI and in iPad split views, where the app really is smaller than the screen). Measured with the
+// layout viewport (clientWidth/Height), which pinch-zoom doesn't change; innerWidth/Height shrink while
+// zoomed, which used to drop the fix and leave the player raised.
 (function () {
   const fit = () => {
     const root = document.documentElement.style;
@@ -24,9 +26,13 @@
     const land = matchMedia('(orientation: landscape)').matches;
     const w = land ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
     const h = land ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-    if (standalone && innerWidth === w && innerHeight < h) root.setProperty('--app-h', h + 'px');
+    const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
+    if (standalone && Math.abs(vw - w) <= 1 && vh < h) root.setProperty('--app-h', h + 'px');
     else root.removeProperty('--app-h');
   };
+  // Pinch-zoom only blurs a reading app (text size is in Settings) and iOS ignores user-scalable=no,
+  // so the pinch gesture itself is cancelled.
+  ['gesturestart', 'gesturechange'].forEach(ev => document.addEventListener(ev, e => e.preventDefault(), { passive: false }));
   fit(); addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 300));
 })();
 </script>
