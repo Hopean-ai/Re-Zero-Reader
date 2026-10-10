@@ -6,6 +6,7 @@ export const ALLOWED_HOSTS = [
   'eminenttranslations.com',
   'kagurojp.wordpress.com',
   'translationchicken.com',
+  'pandemoniumtranslations.com',
 ];
 
 // ---------- text helpers ----------
@@ -171,6 +172,11 @@ function slugOf(u) {
 export function chapterIdFor(u, pdfIndex) {
   const url = new URL(u);
   const host = url.hostname.replace(/^www\./, '');
+  // Pandemonium slugs repeat across arcs (/arc-1/chapter-20, /arc-2/chapter-20), so keep the arc segment.
+  if (host === 'pandemoniumtranslations.com') {
+    const [arc, ch] = url.pathname.replace(/\/+$/, '').split('/').slice(-2);
+    return `pandemonium--${arc}-${ch}`;
+  }
   if (url.pathname.endsWith('.pdf')) {
     const base = url.pathname.split('/').pop().replace(/\.pdf$/, '');
     return `pdf--${base}--${String(pdfIndex).padStart(3, '0')}`;
@@ -227,4 +233,71 @@ export function parseToc(html, baseUrl = 'https://witchculttranslation.com/table
   }
   chapters.forEach((c, i) => { c.order = i; });
   return chapters;
+}
+
+// ---------- supplementary source: Pandemonium Translations ----------
+// Fills chapters the Witch Cult TOC doesn't list (e.g. Arc 2 chapters 20+). Only main-story entries
+// (prologue, numbered chapters, interludes) are taken; side stories and EX volumes are skipped.
+
+export const PANDEMONIUM_INDEX = 'https://pandemoniumtranslations.com/translations/rezero-starting-life-in-another-world';
+const PANDEMONIUM_ENTRY = /^\/reader\/rezero-starting-life-in-another-world\/arc-(\d+)\/(prologue|chapter-\d+|interlude[\w-]*)$/;
+
+export function parsePandemoniumIndex(html, baseUrl = PANDEMONIUM_INDEX) {
+  const re = /<a\b[^>]*href="([^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  const out = [];
+  const seen = new Set();
+  let m;
+  while ((m = re.exec(html))) {
+    const path = decodeEntities(m[1]).replace(/\/+$/, '');
+    const pm = path.match(PANDEMONIUM_ENTRY);
+    if (!pm) continue;
+    const url = new URL(path, baseUrl).toString();
+    const id = chapterIdFor(url);
+    if (seen.has(id)) continue;
+    // Link text is "<span>Title</span><span>HTL ★ ✎</span>"; the first text span is the title.
+    const span = m[2].match(/<span\b[^>]*>([^<]+)<\/span>/);
+    const title = stripTags(span ? span[1] : m[2]).replace(/\s+/g, ' ');
+    if (!title) continue;
+    seen.add(id);
+    out.push({ id, arc: +pm[1], phase: null, title, url, host: 'pandemoniumtranslations.com', kind: 'html' });
+  }
+  return out;
+}
+
+// Identity of a main-story entry within its arc: "ch:N", "prologue", or the normalized title.
+function entryKey(c) {
+  const n = c.title.match(/^chapter\s+(\d+)\b/i);
+  if (n) return `ch:${+n[1]}`;
+  if (/^prologue\b/i.test(c.title)) return 'prologue';
+  return 't:' + c.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+// Insert supplementary entries that the primary list lacks. A numbered chapter goes before the first
+// same-arc chapter with a higher number, else after the arc's last numbered chapter (ahead of any
+// trailing interludes); anything else goes at the end of its arc. Re-numbers `order`.
+export function mergeSupplement(chapters, extra) {
+  const list = [...chapters];
+  const have = new Set(list.map(c => `${c.arc}|${entryKey(c)}`));
+  for (const e of extra) {
+    const key = entryKey(e);
+    if (have.has(`${e.arc}|${key}`)) continue;
+    have.add(`${e.arc}|${key}`);
+    const num = key.startsWith('ch:') ? +key.slice(3) : null;
+    let at = -1;
+    if (num !== null) {
+      at = list.findIndex(c => c.arc === e.arc && entryKey(c).startsWith('ch:') && +entryKey(c).slice(3) > num);
+      if (at === -1) {
+        const lastNum = list.findLastIndex(c => c.arc === e.arc && entryKey(c).startsWith('ch:'));
+        if (lastNum !== -1) at = lastNum + 1;
+      }
+    }
+    if (at === -1) {
+      const lastInArc = list.findLastIndex(c => c.arc === e.arc);
+      at = lastInArc !== -1 ? lastInArc + 1 : list.findIndex(c => c.arc > e.arc);
+      if (at === -1) at = list.length;
+    }
+    list.splice(at, 0, { ...e });
+  }
+  list.forEach((c, i) => { c.order = i; });
+  return list;
 }

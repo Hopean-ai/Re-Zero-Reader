@@ -70,16 +70,23 @@ Segment shape (stable, index-addressed; Phase 4 progress and Phase 5 audio both 
 
 `speaker` is `null` for dialogue without a label (Arcs 1–3 and the occasional `[—!]`).
 
-## Source coverage (as of Oct 2026: 662 entries)
+## Source coverage (as of Oct 2026: 693 entries)
 
 | Arc | Host | Format | Speaker labels |
 |---|---|---|---|
 | 1 | Witch Cult (SNUser TL) | HTML | No (plain quotes) |
-| 2 | Eminent Translations | HTML | No |
+| 2 | Eminent Translations (ch. 1–19) + Pandemonium Translations (ch. 20–49, interlude) | HTML | No |
 | 3 | kagurojp.wordpress.com + 3 WCT PDF interludes | HTML / PDF | No |
 | 4 | Witch Cult | **PDF only** → pre-converted | Yes (`Name: “…”`) |
 | 5–10 | Witch Cult | HTML via WordPress REST API | Yes (`Name: [ … ]`, some `Name: 「…」`) |
 | 6 (5 chapters) | TranslationChicken / Eminent | HTML (multi-part stitched) | No |
+
+The Witch Cult TOC is the backbone. Main-story entries it lacks (prologue / numbered chapters / interludes, matched
+per arc by chapter number or title) are filled from the
+[Pandemonium Translations index](https://pandemoniumtranslations.com/translations/rezero-starting-life-in-another-world)
+(`parsePandemoniumIndex` + `mergeSupplement` in `shared/parse.js`); its side stories and EX volumes are skipped. New
+arcs Pandemonium publishes (Arc 3 is "coming soon" there) are picked up automatically. If Pandemonium is down, the
+TOC falls back to Witch Cult only and is cached for 10 minutes instead of 6 hours.
 
 ## Run locally
 
@@ -100,7 +107,7 @@ Free-tier fit: 100k function requests/day, 1 GB KV storage. One reading session 
 
 ## Politeness / caching
 
-- TOC cached 6 h, chapters 7 days (KV) + 5 min edge cache; only allow-listed hosts are fetched.
+- TOC (Witch Cult + Pandemonium index) cached 6 h, chapters 7 days (KV) + 5 min edge cache; only allow-listed hosts are fetched.
 - Identifies itself with a custom User-Agent. For personal use; credit stays with the translators.
 
 ## Phase 5: cloud voices (generated audio)

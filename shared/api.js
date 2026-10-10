@@ -10,7 +10,7 @@
 //   PARSER_VERSION  bump to invalidate cached parses after parser changes
 
 import {
-  ALLOWED_HOSTS, parseToc, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
+  ALLOWED_HOSTS, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
 } from './parse.js';
 
 const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
@@ -37,6 +37,8 @@ async function cached(env, key, ttl, producer) {
     if (hit) return { value: JSON.parse(hit), cache: 'hit' };
   }
   const value = await producer();
+  // A producer can shorten the TTL (e.g. a TOC built while a secondary source was down).
+  if (value?.cacheTtl) { ttl = value.cacheTtl; delete value.cacheTtl; }
   if (env.CACHE) await env.CACHE.put(key, JSON.stringify(value), { expirationTtl: ttl });
   return { value, cache: 'miss' };
 }
@@ -51,10 +53,17 @@ async function upstream(url, accept = 'text/html') {
 
 async function getToc(env) {
   const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
-  return cached(env, `toc:v${v}`, TOC_TTL, async () => {
+  return cached(env, `toc:v${v}:p1`, TOC_TTL, async () => {
     const html = await (await upstream(TOC_URL)).text();
-    const chapters = parseToc(html, TOC_URL);
-    return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters };
+    let chapters = parseToc(html, TOC_URL);
+    // Pandemonium Translations fills chapters Witch Cult doesn't list (Arc 2 ch. 20+). If it's down,
+    // serve the Witch Cult list and retry soon rather than caching the gap for the full TTL.
+    let cacheTtl;
+    try {
+      const extra = parsePandemoniumIndex(await (await upstream(PANDEMONIUM_INDEX)).text());
+      chapters = mergeSupplement(chapters, extra);
+    } catch { cacheTtl = 600; }
+    return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters, ...(cacheTtl ? { cacheTtl } : {}) };
   });
 }
 
@@ -75,6 +84,7 @@ async function fetchWct(entry) {
 const CONTAINERS = {
   'eminenttranslations.com': ['reader-paged-content', 'entry-content'],
   'translationchicken.com': ['post-content', 'entry-content'],
+  'pandemoniumtranslations.com': ['reader-paged-content', 'reader-content'],
   default: ['entry-content', 'post-content'],
 };
 
