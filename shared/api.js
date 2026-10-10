@@ -18,7 +18,7 @@ const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
 const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
 const TOC_TTL = 6 * 3600;          // 6 hours
 const CHAPTER_TTL = 7 * 24 * 3600; // 7 days (chapters are occasionally revised)
-const DEFAULT_PARSER_VERSION = '2';
+const DEFAULT_PARSER_VERSION = '3';
 
 import { handleAudio } from './audio.js';
 
@@ -123,13 +123,26 @@ async function fetchHtml(entry) {
 }
 
 // Curated chapters (extra-chapters.js): the title line uses the translator's wording (so it doesn't match
-// the TOC title), Moonblue puts "(T/N: …)" notes inline, and Sites pages end with a "Previous Contents
+// the TOC title), Moonblue puts "(T/N: …)" notes inline, remonwater puts the speaker inside the
+// dialogue brackets, and Sites pages end with a "Previous Contents
 // Next" nav row. Applied only to these so existing chapters' content hashes (and audio) don't change.
 const CURATED_IDS = new Set(EXTRA_CHAPTERS.map(e => e.id));
+// remonwater wraps the speaker inside the brackets ("[Rem: …]"); move it out to the "Rem: […]" form.
+// Tolerates a missing "]" and, for names already seen with a colon, a missing ":" ("[Rem When …]").
+const INNER_LABEL = /^\[([^:：\[\]\n]{1,25}?)\s*[:：]\s*([^\]]*)\]?$/;
+function moveBracketedSpeaker(t, known) {
+  const m = t.match(INNER_LABEL);
+  if (m) return `${m[1]}: [${m[2]}]`;
+  const n = t.match(/^\[(\S+)\s+([^\]]+)\]?$/);
+  return n && known.has(n[1]) ? `${n[1]}: [${n[2]}]` : t;
+}
+
 function trimCuratedChapter(blocks) {
   blocks = blocks
     .map(b => ({ ...b, text: b.text.replace(/\s*\(T\/N:[^)]*\)/gi, '').trim() }))
-    .filter(b => b.text && !/https?:\/\//.test(b.text) && !/^\(?T\/N\b/i.test(b.text));
+    .filter(b => b.text && !/https?:\/\//.test(b.text) && !/^\(?(T\/N|TL ?note|TL)\s*[:：]/i.test(b.text));
+  const known = new Set(blocks.flatMap(b => b.text.split('\n')).map(t => t.match(INNER_LABEL)?.[1]).filter(Boolean));
+  blocks = blocks.map(b => ({ ...b, text: b.text.split('\n').map(t => moveBracketedSpeaker(t, known)).join('\n') }));
   if (blocks.length && blocks[0].text.length < 150 && /^(arc\s+3\s+)?(chapter\s+\d+|interlude)\b/i.test(blocks[0].text)) blocks.shift();
   const nav = /^(previous|contents|next|table of contents)(\s+(previous|contents|next))*$/i;
   while (blocks.length && nav.test(blocks.at(-1).text.trim())) blocks.pop();

@@ -19,7 +19,7 @@ database_name = "rezero-sync"
 database_id = "e250e7aa-57fe-4d10-ba6c-0788c60dd791"
 
 [vars]
-PARSER_VERSION = "2"
+PARSER_VERSION = "3"
 
 BATCH_SIZE = "12"          # lines per generated part (keeps each request under Workers' 50-subrequest free limit)
 CAP_MARGIN = "0.9"         # stop generating at 90% of each free tier
