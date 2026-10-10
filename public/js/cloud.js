@@ -162,7 +162,11 @@ export class CloudPlayer {
     // Anything else (headphones unplugged, phone call, Siri) is an outside pause and is respected.
     const ours = () => this.switching || Date.now() - this.internalAt < 1500;
     a.addEventListener('pause', () => { if (this.playing && !a.ended && !ours()) { this.resumeAt = this.cur ? { pos: this.pos, cur: this.cur, t: a.currentTime } : null; this.gen++; this.setPlaying(false); } });
-    a.addEventListener('play', () => { if (!this.playing && !this.held && this.cur && !ours()) this.setPlaying(true); });
+    a.addEventListener('play', () => {
+      if (this.playing || this.held || ours()) return;
+      if (a.loop) this.quiet();                  // stray silence (e.g. iOS restarting it on return): not playback
+      else if (this.cur) this.setPlaying(true);
+    });
     document.addEventListener('visibilitychange', () => { if (document.hidden) { if (!this.playing) this.hold(); } else this.letGo(); });
   }
   get supported() { return true; }
@@ -256,7 +260,7 @@ export class CloudPlayer {
     } finally { this.switching = false; this.internalAt = Date.now(); }
   }
   tick() {
-    if (!this.playing || !this.cur || this.seeking) return;
+    if (!this.playing || !this.cur || this.seeking || this.audio.loop) return; // loop = silence while preparing
     const t = this.audio.currentTime + (this.offset ?? 0), lines = this.cur.info.lines;
     let cur = lines[0];
     for (const l of lines) { if (l.start <= t + 0.05) cur = l; else break; }

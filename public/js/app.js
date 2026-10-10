@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-10.3';
+export const APP_VERSION = '2026-10-10.4';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -214,6 +214,8 @@ const cloud = new CloudPlayer({
   onUsage: u => { cloudUsage = u; if ($('#dlgVoices').open) renderMeter(); },
   onNearEnd: () => { if (chapter?.nextId) getChapter(chapter.nextId).then(ch => cloud.prefetchChapter(ch)).catch(() => {}); },
   onFallback: e => {
+    // Device voices can't play (or play silently) while the app is in the background; stay paused instead.
+    if (document.hidden) return toast(e.message, { ms: 6000 });
     const p = cloud.pos;
     fallbackFor = chapter?.id;
     toast(`${e.message}. Using device voices for this chapter.`, { ms: 6000 });
@@ -799,9 +801,9 @@ addEventListener('keydown', e => {
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
   const h = (a, f) => { try { ms.setActionHandler(a, f); } catch {} };
-  // While paused in the background the app keeps silence playing (cloud.js hold), so the lock screen may
-  // offer Pause; either button then means "resume".
-  h('play', () => reader.play()); h('pause', () => reader.playing ? reader.pause() : reader.play());
+  // While paused in the background with the hold on, silence keeps playing (cloud.js hold), so the lock
+  // screen may offer Pause; that button then means "resume". Otherwise Pause only ever pauses.
+  h('play', () => reader.play()); h('pause', () => cloud.held && !reader.playing ? reader.play() : reader.pause());
   h('nexttrack', () => $('#btnNextCh').click()); h('previoustrack', () => $('#btnPrevCh').click());
   h('seekforward', () => reader.step(1)); h('seekbackward', () => reader.step(-1));
 }
