@@ -70,13 +70,13 @@ Segment shape (stable, index-addressed; Phase 4 progress and Phase 5 audio both 
 
 `speaker` is `null` for dialogue without a label (Arcs 1–3 and the occasional `[—!]`).
 
-## Source coverage (as of Oct 2026: 693 entries)
+## Source coverage (as of Oct 2026: 734 entries)
 
 | Arc | Host | Format | Speaker labels |
 |---|---|---|---|
 | 1 | Witch Cult (SNUser TL) | HTML | No (plain quotes) |
 | 2 | Eminent Translations (ch. 1–19) + Pandemonium Translations (ch. 20–49, interlude) | HTML | No |
-| 3 | kagurojp.wordpress.com + 3 WCT PDF interludes | HTML / PDF | No |
+| 3 | kagurojp (ch. 1–12), WCT (13), Google Docs (14–25 + interlude), Moonblue Translations on Google Sites (26–53; 52 on remonwater.wordpress.com) + 3 WCT PDF interludes | HTML / PDF | Ch. 26+ yes (`Name: "…"`) |
 | 4 | Witch Cult | **PDF only** → pre-converted | Yes (`Name: “…”`) |
 | 5–10 | Witch Cult | HTML via WordPress REST API | Yes (`Name: [ … ]`, some `Name: 「…」`) |
 | 6 (5 chapters) | TranslationChicken / Eminent | HTML (multi-part stitched) | No |
@@ -87,6 +87,11 @@ per arc by chapter number or title) are filled from the
 (`parsePandemoniumIndex` + `mergeSupplement` in `shared/parse.js`); its side stories and EX volumes are skipped. New
 arcs Pandemonium publishes (Arc 3 is "coming soon" there) are picked up automatically. If Pandemonium is down, the
 TOC falls back to Witch Cult only and is cached for 10 minutes instead of 6 hours.
+
+Arc 3 ch. 14–53 live on hosts with no index to read (Google Docs, Google Sites), so their links are hand-curated in
+`shared/extra-chapters.js` (from Eminent's WN index and Moonblue's site) and merged the same way. Those Google /
+remonwater URLs are allowed by path prefix (`ALLOWED_URL_PREFIXES`), not whole host. Curated chapters also get
+their title line, inline `(T/N: …)` notes, link lines and "Previous Contents Next" nav stripped.
 
 ## Run locally
 

@@ -9,6 +9,19 @@ export const ALLOWED_HOSTS = [
   'pandemoniumtranslations.com',
 ];
 
+// Shared hosts allowed only under these paths (curated chapters in extra-chapters.js). Kept out of
+// ALLOWED_HOSTS so parseToc doesn't pick up unrelated Google links from the Witch Cult TOC.
+export const ALLOWED_URL_PREFIXES = [
+  'https://docs.google.com/document/d/e/',
+  'https://sites.google.com/view/moonbluetranslations/',
+  'https://remonwater.wordpress.com/',
+];
+
+export function isAllowedUrl(u) {
+  const url = new URL(u);
+  return ALLOWED_HOSTS.includes(url.hostname.replace(/^www\./, '')) || ALLOWED_URL_PREFIXES.some(p => url.href.startsWith(p));
+}
+
 // ---------- text helpers ----------
 
 const NAMED = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', hellip: '…',
@@ -274,17 +287,23 @@ function entryKey(c) {
 
 // Insert supplementary entries that the primary list lacks. A numbered chapter goes before the first
 // same-arc chapter with a higher number, else after the arc's last numbered chapter (ahead of any
-// trailing interludes); anything else goes at the end of its arc. Re-numbers `order`.
+// trailing interludes); `after: N` puts an entry right after chapter N; anything else goes at the end
+// of its arc. Re-numbers `order`.
 export function mergeSupplement(chapters, extra) {
   const list = [...chapters];
   const have = new Set(list.map(c => `${c.arc}|${entryKey(c)}`));
-  for (const e of extra) {
+  // Anchored entries go last so later numbered chapters can't land between them and their anchor.
+  for (const e of [...extra.filter(x => x.after == null), ...extra.filter(x => x.after != null)]) {
     const key = entryKey(e);
     if (have.has(`${e.arc}|${key}`)) continue;
     have.add(`${e.arc}|${key}`);
     const num = key.startsWith('ch:') ? +key.slice(3) : null;
     let at = -1;
-    if (num !== null) {
+    if (e.after != null) {
+      const prev = list.findIndex(c => c.arc === e.arc && entryKey(c) === `ch:${e.after}`);
+      if (prev !== -1) at = prev + 1;
+    }
+    if (at === -1 && num !== null) {
       at = list.findIndex(c => c.arc === e.arc && entryKey(c).startsWith('ch:') && +entryKey(c).slice(3) > num);
       if (at === -1) {
         const lastNum = list.findLastIndex(c => c.arc === e.arc && entryKey(c).startsWith('ch:'));
@@ -296,7 +315,8 @@ export function mergeSupplement(chapters, extra) {
       at = lastInArc !== -1 ? lastInArc + 1 : list.findIndex(c => c.arc > e.arc);
       if (at === -1) at = list.length;
     }
-    list.splice(at, 0, { ...e });
+    const { after, ...entry } = e;
+    list.splice(at, 0, entry);
   }
   list.forEach((c, i) => { c.order = i; });
   return list;

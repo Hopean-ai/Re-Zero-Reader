@@ -10,8 +10,9 @@
 //   PARSER_VERSION  bump to invalidate cached parses after parser changes
 
 import {
-  ALLOWED_HOSTS, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
+  isAllowedUrl, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
 } from './parse.js';
+import { EXTRA_CHAPTERS } from './extra-chapters.js';
 
 const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
 const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
@@ -44,8 +45,7 @@ async function cached(env, key, ttl, producer) {
 }
 
 async function upstream(url, accept = 'text/html') {
-  const host = new URL(url).hostname.replace(/^www\./, '');
-  if (!ALLOWED_HOSTS.includes(host)) throw new Error(`host not allowed: ${host}`);
+  if (!isAllowedUrl(url)) throw new Error(`host not allowed: ${new URL(url).hostname}`);
   const r = await fetch(url, { headers: { 'user-agent': UA, accept }, redirect: 'follow' });
   if (!r.ok) throw new Error(`upstream ${r.status} for ${url}`);
   return r;
@@ -53,7 +53,7 @@ async function upstream(url, accept = 'text/html') {
 
 async function getToc(env) {
   const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
-  return cached(env, `toc:v${v}:p1`, TOC_TTL, async () => {
+  return cached(env, `toc:v${v}:p2`, TOC_TTL, async () => {
     const html = await (await upstream(TOC_URL)).text();
     let chapters = parseToc(html, TOC_URL);
     // Pandemonium Translations fills chapters Witch Cult doesn't list (Arc 2 ch. 20+). If it's down,
@@ -63,6 +63,7 @@ async function getToc(env) {
       const extra = parsePandemoniumIndex(await (await upstream(PANDEMONIUM_INDEX)).text());
       chapters = mergeSupplement(chapters, extra);
     } catch { cacheTtl = 600; }
+    chapters = mergeSupplement(chapters, EXTRA_CHAPTERS.map(e => ({ phase: null, host: new URL(e.url).hostname, kind: 'html', ...e })));
     return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters, ...(cacheTtl ? { cacheTtl } : {}) };
   });
 }
@@ -85,6 +86,7 @@ const CONTAINERS = {
   'eminenttranslations.com': ['reader-paged-content', 'entry-content'],
   'translationchicken.com': ['post-content', 'entry-content'],
   'pandemoniumtranslations.com': ['reader-paged-content', 'reader-content'],
+  'docs.google.com': ['doc-content'],
   default: ['entry-content', 'post-content'],
 };
 
@@ -106,7 +108,9 @@ export function extractDiv(html, cls) {
 async function fetchHtml(entry) {
   const page = await (await upstream(entry.url)).text();
   let content = null;
-  for (const cls of CONTAINERS[entry.host] ?? CONTAINERS.default) {
+  // Google Sites has no content wrapper: the story starts at the page's <h2> title, after the site nav.
+  if (entry.host === 'sites.google.com') { const at = page.indexOf('<h2'); content = at === -1 ? null : page.slice(at); }
+  for (const cls of content ? [] : CONTAINERS[entry.host] ?? CONTAINERS.default) {
     content = extractDiv(page, cls);
     if (content) break;
   }
@@ -116,6 +120,20 @@ async function fetchHtml(entry) {
   const t = page.match(/<h1[^>]*class="[^"]*(?:entry|post)-title[^"]*"[^>]*>([\s\S]*?)<\/h1>/i) || page.match(/<title>([\s\S]*?)<\/title>/i);
   const mod = page.match(/property="article:modified_time" content="([^"]+)"/);
   return { html: content, title: t ? stripTags(t[1]).replace(/\s+[|–-]\s+[^|–-]+$/, '') : null, modified: mod ? mod[1] : null };
+}
+
+// Curated chapters (extra-chapters.js): the title line uses the translator's wording (so it doesn't match
+// the TOC title), Moonblue puts "(T/N: …)" notes inline, and Sites pages end with a "Previous Contents
+// Next" nav row. Applied only to these so existing chapters' content hashes (and audio) don't change.
+const CURATED_IDS = new Set(EXTRA_CHAPTERS.map(e => e.id));
+function trimCuratedChapter(blocks) {
+  blocks = blocks
+    .map(b => ({ ...b, text: b.text.replace(/\s*\(T\/N:[^)]*\)/gi, '').trim() }))
+    .filter(b => b.text && !/https?:\/\//.test(b.text) && !/^\(?T\/N\b/i.test(b.text));
+  if (blocks.length && blocks[0].text.length < 150 && /^(arc\s+3\s+)?(chapter\s+\d+|interlude)\b/i.test(blocks[0].text)) blocks.shift();
+  const nav = /^(previous|contents|next|table of contents)(\s+(previous|contents|next))*$/i;
+  while (blocks.length && nav.test(blocks.at(-1).text.trim())) blocks.pop();
+  return blocks;
 }
 
 async function buildChapter(entry, env, origin) {
@@ -132,7 +150,9 @@ async function buildChapter(entry, env, origin) {
     // WCT post titles are clean ("Arc 10, Chapter 1 – “Friends”"); other sites often aren't, so keep the TOC title.
     if (entry.kind === 'wp-wct' && got.title) title = got.title;
     modified = got.modified;
-    segments = blocksToSegments(trimBoilerplate(htmlToBlocks(got.html)), { title: entry.title });
+    let blocks = trimBoilerplate(htmlToBlocks(got.html));
+    if (CURATED_IDS.has(entry.id)) blocks = trimCuratedChapter(blocks);
+    segments = blocksToSegments(blocks, { title: entry.title });
     // Multi-part posts (TranslationChicken): follow "Next Part N/M: <url>" and stitch parts together.
     for (let part = 0; part < 6; part++) {
       const last = segments.at(-1);
