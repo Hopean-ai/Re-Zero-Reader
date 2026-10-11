@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-10.4';
+export const APP_VERSION = '2026-10-10.5';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -822,6 +822,22 @@ document.querySelectorAll('.tabs [data-tab]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== b.dataset.tab; });
 });
 
+// ---------- ?play: open and start playback (used by the iOS Shortcut) ----------
+// Browsers (iOS always) only let audio start from a tap, so start straight away when allowed,
+// otherwise cover the page with one big button: a single tap starts playback.
+function autoStart() {
+  history.replaceState(null, '', location.pathname + location.hash); // a reload shouldn't start again
+  let allowed = false;
+  try { const ac = new (window.AudioContext || window.webkitAudioContext)(); allowed = ac.state === 'running'; ac.close(); } catch {}
+  if (allowed) return reader.play();
+  const b = document.createElement('button');
+  b.className = 'tap-to-play';
+  b.textContent = '▶ Tap to start reading';
+  b.style.cssText = 'position:fixed;inset:0;z-index:1000;border:0;font:600 1.4rem system-ui;color:#fff;background:rgba(0,0,0,.6);';
+  b.onclick = () => { b.remove(); reader.play(); };
+  document.body.append(b);
+}
+
 // ---------- boot ----------
 (async function boot() {
   settings = { ...structuredClone(DEFAULTS), ...(await store.load('settings', {})) };
@@ -846,6 +862,7 @@ document.querySelectorAll('.tabs [data-tab]').forEach(b => b.onclick = () => {
   if (fromOther && pendingRemote.device && pendingRemote.device !== deviceName()) toast(`Picked up from your ${pendingRemote.device}`);
   else if (progress) toast('Picked up where you left off');
   if (!reader.supported) toast('This browser has no read-aloud support');
+  if (new URLSearchParams(location.search).has('play')) autoStart();
   if (!window.API_BASE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 window.__rzr = { cloud, deviceReader }; // debugging/tests
