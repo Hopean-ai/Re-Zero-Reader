@@ -40,7 +40,8 @@ export const PRESET_CAST = {
    "pitch": -4,
    "rate": 1,
    "aliases": [
-    "Old Man"
+    "Old Man",
+    "Berstez"
    ]
   },
   "Goz": {
@@ -91,7 +92,10 @@ export const PRESET_CAST = {
   "Tanza": {
    "voice": "en-US-Wavenet-H",
    "pitch": 5,
-   "rate": 1
+   "rate": 1,
+   "aliases": [
+    "Deergirl"
+   ]
   },
   "Idra": {
    "voice": "en-US-Wavenet-J",
@@ -326,9 +330,12 @@ export const PRESET_CAST = {
    "rate": 1
   },
   "Katya": {
-   "voice": "en-US-Wavenet-G",
-   "pitch": 0,
-   "rate": 1
+   "voice": "en-GB-Wavenet-N",
+   "pitch": 8,
+   "rate": 1.15,
+   "aliases": [
+    "Kayta"
+   ]
   },
   "Sirius": {
    "voice": "en-US-Wavenet-C",
@@ -710,10 +717,33 @@ export const PRESET_CAST = {
    "pitch": 0,
    "rate": 1,
    "aliases": [
+    "Soldier",
+    "General",
+    "Messenger",
+    "Man",
     "Gladiator",
     "Strong Gladiator",
     "Another Gladiator",
-    "Gladiator Beast"
+    "Gladiator Beast",
+    "Guard"
+   ]
+  },
+  "Orson": {
+   "voice": "en-US-Wavenet-J",
+   "pitch": -3,
+   "rate": 1
+  },
+  "Group of Characters": {
+   "voice": "en-US-Wavenet-A",
+   "pitch": 2,
+   "rate": 1.1,
+   "aliases": [
+    "Garfiel & Kafma",
+    "Everyone",
+    "Subaru & Cecilus",
+    "Guards",
+    "Troops",
+    "Vincent and Berstetz"
    ]
   }
  }
