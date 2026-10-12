@@ -144,6 +144,8 @@ Voices → **Cloud voices** → Read with: Cloud voices. Requires sync to be on 
 - **Hard cap**: a character meter per voice type per Google billing month (Pacific time) refuses any part that
   would cross 90% of the free tier (`CAP_MARGIN`), and the reader falls back to device voices with a message.
   WaveNet's free allowance is 4M characters per month (override per type with `FREE_CAPS`).
+  Once a limit is reached, Voices → Cloud voices shows **Override limits**, which lifts the caps for the rest of
+  that billing month (paid usage; `POST /api/audio/override`). It resets automatically next month.
 - Lock: only sync codes whose owner id is listed in `OWNER_NS` can generate or play audio.
 - Setup test (Voices → Cloud voices → Run setup test): Neural2 pitch −6/+6, WaveNet +6, Chirp with and without
   a pitch request, plus the returned MP3 format.

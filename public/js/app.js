@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-10.6';
+export const APP_VERSION = '2026-10-12.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -29,7 +29,7 @@ const DEFAULTS = {
 let settings, rules, compiled, toc = null, chapter = null, items = [], voices = [], voiceByURI = new Map();
 let elByPos = [];
 let progress = null, pendingRemote = null, syncState = {}, joining = false, joinedTo = null;
-let cloudVoices = null, cloudUsage = null, cloudStatus = null, fallbackFor = null, ownerIdValue = null;
+let cloudVoices = null, cloudUsage = null, quotaHit = false, cloudStatus = null, fallbackFor = null, ownerIdValue = null;
 const chapterCache = new Map();
 
 // ---------- data ----------
@@ -214,6 +214,7 @@ const cloud = new CloudPlayer({
   onUsage: u => { cloudUsage = u; if ($('#dlgVoices').open) renderMeter(); },
   onNearEnd: () => { if (chapter?.nextId) getChapter(chapter.nextId).then(ch => cloud.prefetchChapter(ch)).catch(() => {}); },
   onFallback: e => {
+    if (e.info?.error === 'quota') { quotaHit = true; if ($('#dlgVoices').open) renderMeter(); }
     // Device voices can't play (or play silently) while the app is in the background; stay paused instead.
     if (document.hidden) return toast(e.message, { ms: 6000 });
     const p = cloud.pos;
@@ -429,10 +430,16 @@ const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? Math.round(
 function renderMeter() {
   const box = $('#cloudMeter'); if (!box) return;
   if (!cloudUsage) { box.innerHTML = '<p class="note">Usage loads when you open this tab with sync on.</p>'; return; }
-  box.innerHTML = ['wavenet', 'neural2', 'chirp3hd'].map(t => {
+  const types = ['wavenet', 'neural2', 'chirp3hd'];
+  // The override button only appears once a limit is actually hit (meter full, or the server refused).
+  const hit = quotaHit || types.some(t => (cloudUsage.caps?.[t] ?? 0) > 0 && (cloudUsage.used?.[t] ?? 0) >= cloudUsage.caps[t]);
+  const override = cloudUsage.override
+    ? `<p class="note" style="color:#d77">Limits overridden for ${esc(cloudUsage.month)}: generation continues past the free allowance and Google bills the extra characters. <button class="small" id="cloudOverrideOff">Restore limits</button></p>`
+    : hit ? `<p class="note">A free limit has been reached. <button class="small" id="cloudOverrideOn">Override limits</button></p>` : '';
+  box.innerHTML = types.map(t => {
     const used = cloudUsage.used?.[t] ?? 0, cap = cloudUsage.caps?.[t] ?? 0, pct = cap ? Math.min(100, used / cap * 100) : 0;
     return `<div class="meter"><span>${TYPE_LABEL[t]}</span><div class="meter-bar"><i style="width:${pct.toFixed(1)}%;${pct > 85 ? 'background:#d77' : ''}"></i></div><span>${fmtK(used)} / ${fmtK(cap)}</span></div>`;
-  }).join('') + `<p class="note">Free characters used in ${esc(cloudUsage.month)} (Google's billing month, Pacific time). Generation stops at the limit shown, about 90% of the free tier, and the reader switches to device voices, so this can't create a bill. Roughly 55k characters is one hour of listening. WaveNet and Neural2 voices with the same letter sound identical, so once WaveNet's allowance is used the server switches to the matching Neural2 voice, which roughly doubles the free hours.</p>`;
+  }).join('') + `<p class="note">Free characters used in ${esc(cloudUsage.month)} (Google's billing month, Pacific time). Generation stops at the limit shown, about 90% of the free tier, and the reader switches to device voices, so this can't create a bill. Roughly 55k characters is one hour of listening. WaveNet and Neural2 voices with the same letter sound identical, so once WaveNet's allowance is used the server switches to the matching Neural2 voice, which roughly doubles the free hours.</p>` + override;
 }
 function renderCloudStatus() {
   const el = $('#cloudStatus'); if (!el) return;
@@ -595,7 +602,7 @@ async function cloudTest(key) {
   const text = (item && chunksFor(item)[0]) || (key.startsWith('role:') ? 'The narrator will read this.' : `My name is ${key}.`);
   deviceReader.pause();                      // pauses device playback and any device test
   try { await cloud.sample(text.slice(0, 200), { voice: prof.voice, pitch: prof.pitch ?? 0, rate: prof.rate ?? 1 }); } // pauses cloud playback and any earlier test
-  catch (err) { toast(err.message, { ms: 4000 }); }
+  catch (err) { if (err.info?.error === 'quota') { quotaHit = true; renderMeter(); } toast(err.message, { ms: 4000 }); }
 }
 $('#cloudPanel').addEventListener('change', async e => {
   if (e.target.name === 'engine') {
@@ -613,6 +620,17 @@ $('#cloudPanel').addEventListener('click', async e => {
     for (const n of Object.keys(preset)) delete settings.cloudAuto[n];
     for (const [n, p] of Object.entries(preset)) if (p.aliases || mine[n]?.aliases) setAliases(n, [...(p.aliases ?? []), ...(mine[n]?.aliases ?? [])]);
     aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Preset cast applied'); return;
+  }
+  if (e.target.id === 'cloudOverrideOn' || e.target.id === 'cloudOverrideOff') {
+    const on = e.target.id === 'cloudOverrideOn';
+    if (on && !confirm(`Override the free limits for the rest of ${cloudUsage?.month ?? 'this month'}? Cloud voices keep generating past the free allowance, and Google bills the extra characters at its normal rates. The limits come back on their own next month.`)) return;
+    try {
+      const r = await fetch(`${API}/audio/override`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': sync.code }, body: JSON.stringify({ on }) }).then(r => r.json());
+      if (r.error) throw new Error(r.error);
+      cloudUsage = r; if (on) { quotaHit = false; fallbackFor = null; }
+      renderMeter(); toast(on ? 'Free limits overridden for this month' : 'Free limits restored');
+    } catch (err) { toast(err.message, { ms: 4000 }); }
+    return;
   }
   if (e.target.id === 'cloudReset') { removing = null; settings.cloud = structuredClone(DEFAULTS.cloud); settings.cloudAuto = {}; aliasesChanged(); saveSettings(); sync.touch('cloud'); cloud.invalidate(); renderCloud(); toast('Cloud cast reset'); return; }
   if (e.target.id === 'cloudSelftest') {

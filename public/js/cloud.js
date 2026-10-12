@@ -344,7 +344,7 @@ export class CloudPlayer {
     try {
       const enc = (await canDecodeOpus()) ? 'opus' : 'mp3';
       const r = await fetch(this.api + '/audio/sample', { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': this.code() ?? '' }, body: JSON.stringify({ text, ...prof, enc }) });
-      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error === 'quota' ? 'Monthly free characters used up for this voice type' : j.error || r.statusText); }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw Object.assign(new Error(j.error === 'quota' ? 'Monthly free characters used up for this voice type' : j.error || r.statusText), { status: r.status, info: j }); }
       const blob = await r.blob();
       if (tok !== this.sampleGen || this.playing) return;   // superseded by playback or another test
       if (this.sampleUrl) URL.revokeObjectURL(this.sampleUrl);

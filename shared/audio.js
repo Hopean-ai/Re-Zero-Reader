@@ -2,6 +2,7 @@
 //
 //   GET  /api/audio/voices                      cloud voice catalog (WaveNet / Neural2 / Chirp 3: HD)
 //   GET  /api/audio/usage                       this month's characters per voice type vs. free caps
+//   POST /api/audio/override {on}               lift (or restore) the free caps for the rest of this month
 //   GET  /api/audio/whoami                      owner id for the current sync code (for OWNER_NS setup)
 //   POST /api/audio/plan    {chapterId, plan, rules}   resolve voices per line → job + ready parts
 //   POST /api/audio/batch   {job, part}               synthesize one part (≈12 lines) if not done
@@ -42,19 +43,28 @@ async function owner(request, env, url) {
 }
 
 // ---------- usage meter (D1 when bound, else KV-like) ----------
+// The monthly cap override is kept as a pseudo-type row, so it resets with the month like the meter.
+const OVERRIDE = 'override';
+const meterReads = {
+  async meter(m) { const { [OVERRIDE]: o, ...used } = await this.all(m); return { used, override: !!o }; },
+};
 function usageStore(env) {
   if (env.DB) {
     let ready = false;
     const init = async () => { if (!ready) { await env.DB.prepare('CREATE TABLE IF NOT EXISTS tts_usage (month TEXT NOT NULL, type TEXT NOT NULL, chars INTEGER NOT NULL, PRIMARY KEY (month, type))').run(); ready = true; } };
     return {
-      async read(m) { await init(); const { results } = await env.DB.prepare('SELECT type, chars FROM tts_usage WHERE month = ?').bind(m).all(); return Object.fromEntries(results.map(r => [r.type, r.chars])); },
+      async all(m) { await init(); const { results } = await env.DB.prepare('SELECT type, chars FROM tts_usage WHERE month = ?').bind(m).all(); return Object.fromEntries(results.map(r => [r.type, r.chars])); },
       async add(m, type, n) { await init(); await env.DB.prepare('INSERT INTO tts_usage (month, type, chars) VALUES (?, ?, ?) ON CONFLICT (month, type) DO UPDATE SET chars = chars + excluded.chars').bind(m, type, n).run(); },
+      async setOverride(m, on) { await init(); await env.DB.prepare('INSERT INTO tts_usage (month, type, chars) VALUES (?, ?, ?) ON CONFLICT (month, type) DO UPDATE SET chars = excluded.chars').bind(m, OVERRIDE, on ? 1 : 0).run(); },
+      ...meterReads,
     };
   }
   const kv = env.STATE ?? env.CACHE;
   return {
-    async read(m) { const raw = kv && await kv.get('usage:' + m); return raw ? JSON.parse(raw) : {}; },
-    async add(m, type, n) { if (!kv) return; const cur = await this.read(m); cur[type] = (cur[type] ?? 0) + n; await kv.put('usage:' + m, JSON.stringify(cur), { expirationTtl: 120 * 24 * 3600 }); },
+    async all(m) { const raw = kv && await kv.get('usage:' + m); return raw ? JSON.parse(raw) : {}; },
+    async add(m, type, n) { if (!kv) return; const cur = await this.all(m); cur[type] = (cur[type] ?? 0) + n; await kv.put('usage:' + m, JSON.stringify(cur), { expirationTtl: 120 * 24 * 3600 }); },
+    async setOverride(m, on) { if (!kv) return; const cur = await this.all(m); cur[OVERRIDE] = on ? 1 : 0; await kv.put('usage:' + m, JSON.stringify(cur), { expirationTtl: 120 * 24 * 3600 }); },
+    ...meterReads,
   };
 }
 
@@ -153,7 +163,14 @@ export async function handleAudio(request, env, url, { loadChapter, cached }) {
 
   if (path === '/api/audio/usage') {
     const m = monthKey();
-    return json({ month: m, used: await usage.read(m), caps: caps(env), provider: tts.name });
+    return json({ month: m, ...await usage.meter(m), caps: caps(env), provider: tts.name });
+  }
+
+  if (path === '/api/audio/override' && request.method === 'POST') {
+    const { on } = await request.json();
+    const m = monthKey();
+    await usage.setOverride(m, !!on);
+    return json({ month: m, ...await usage.meter(m), caps: caps(env), provider: tts.name });
   }
 
   if (path === '/api/audio/plan' && request.method === 'POST') {
@@ -169,7 +186,7 @@ export async function handleAudio(request, env, url, { loadChapter, cached }) {
       await env.AUDIO.put(`${base}/job.json`, JSON.stringify({ chapterId, contentHash: chapter.contentHash, profileHash, size, parts, lines, chars, createdAt: Date.now() }), { httpMetadata: { contentType: 'application/json' } });
     }
     const m = monthKey();
-    return json({ job, parts, size, chars, ready: await readyParts(env, base, parts), usage: { month: m, used: await usage.read(m), caps: caps(env) }, provider: tts.name });
+    return json({ job, parts, size, chars, ready: await readyParts(env, base, parts), usage: { month: m, ...await usage.meter(m), caps: caps(env) }, provider: tts.name });
   }
 
   if (path === '/api/audio/batch' && request.method === 'POST') {
@@ -183,7 +200,7 @@ export async function handleAudio(request, env, url, { loadChapter, cached }) {
     const lines = J.lines.slice(part * J.size, (part + 1) * J.size);
     if (!lines.length) return json({ error: 'part out of range' }, 400);
 
-    const m = monthKey(), used = await usage.read(m), cap = caps(env);
+    const m = monthKey(), { used, override } = await usage.meter(m), cap = caps(env);
     // Overflow to the identical twin voice (WaveNet ↔ Neural2) when one type's free allowance is used up.
     const { value: catalog } = await cached(env, `voices:${tts.name}`, 24 * 3600, () => tts.voices());
     const names = new Set(catalog.map(v => v.name));
@@ -196,9 +213,9 @@ export async function handleAudio(request, env, url, { loadChapter, cached }) {
       if (room(l.type) < n && twin && names.has(twin) && room(voiceType(twin)) >= n) { l.voice = twin; l.type = voiceType(twin); }
       run[l.type] = (run[l.type] ?? 0) + n;
     }
-    // Hard cap: refuse before spending anything that would cross the free allowance.
+    // Hard cap: refuse before spending anything that would cross the free allowance (unless overridden this month).
     const need = partChars(lines);
-    for (const [type, n] of Object.entries(need)) {
+    if (!override) for (const [type, n] of Object.entries(need)) {
       if ((used[type] ?? 0) + n > (cap[type] ?? 0)) return json({ error: 'quota', type, used: used[type] ?? 0, cap: cap[type] ?? 0, need: n }, 429);
     }
 
@@ -273,14 +290,14 @@ export async function handleAudio(request, env, url, { loadChapter, cached }) {
     const type = voiceType(voice);
     if (!ALLOWED_TYPES.includes(type)) return json({ error: 'voice type not allowed' }, 400);
     const text = String(raw).slice(0, 200) || 'Testing.';
-    const m = monthKey(), used = await usage.read(m), cap = caps(env);
+    const m = monthKey(), { used, override } = await usage.meter(m), cap = caps(env);
     let v = voice, vt = type;
     const over = t => (used[t] ?? 0) + text.length > (cap[t] ?? 0);
     if (over(vt) && twinOf(v) && !over(voiceType(twinOf(v)))) {
       const { value: catalog } = await cached(env, `voices:${tts.name}`, 24 * 3600, () => tts.voices());
       if (catalog.some(x => x.name === twinOf(v))) { v = twinOf(v); vt = voiceType(v); }
     }
-    if (over(vt)) return json({ error: 'quota', type: vt, used: used[vt] ?? 0, cap: cap[vt] ?? 0 }, 429);
+    if (over(vt) && !override) return json({ error: 'quota', type: vt, used: used[vt] ?? 0, cap: cap[vt] ?? 0 }, 429);
     const bytes = await tts.synth({ text, voice: v, pitch: supportsPitch(vt) ? +pitch : 0, rate: +rate, enc: enc === 'opus' && vt === 'chirp3hd' ? 'opus' : 'mp3', ...(gain != null ? { gain: Math.max(-6, Math.min(10, +gain)) } : {}) });
     await usage.add(m, vt, text.length);
     return new Response(bytes, { headers: { 'content-type': isOgg(bytes) ? 'audio/ogg' : 'audio/mpeg', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } });
