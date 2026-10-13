@@ -45,6 +45,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .reader .brk { text-align: center; color: var(--muted); letter-spacing: .6em; margin: 1.6em 0; font-size: .8em; }
 .reader .brk.now { color: var(--accent); }
 .reader .hint { color: var(--muted); text-align: center; font-family: var(--font-ui); font-size: 15px; }
+.mtl-wait { font-family: var(--font-ui); font-size: 15px; color: var(--muted); max-width: 32rem; margin: 1.5rem auto 0; }
+.mtl-wait .meter-bar { margin: 1.25rem 0 .25rem; }
 .endnav { display: flex; gap: .75rem; justify-content: center; margin-top: 2.5rem; font-family: var(--font-ui); }
 .btn { font-family: var(--font-ui); font-size: 14px; padding: .6rem 1rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text); }
 .btn:disabled { opacity: .4; }

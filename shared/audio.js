@@ -30,16 +30,21 @@ export const ownerId = async code => (await hex('rzr-sync:' + code.trim().toUppe
 const monthKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit' }).format(new Date());
 
 // ---------- auth ----------
-async function owner(request, env, url) {
+// Cloud voice access: sync codes whose owner id is listed in OWNER_NS. Machine-translated chapters
+// (shared/mtl.js) use this same check. `why` is 'locked' (OWNER_NS not set), 'nosync' (no sync code)
+// or 'forbidden' (a code without access).
+export async function cloudAccess(request, env, url) {
   const owners = (env.OWNER_NS ?? '').split(',').map(s => s.trim()).filter(Boolean);
   const code = request.headers.get('x-sync-code');
-  const id = code ? await ownerId(code) : url.searchParams.get('o');
-  if (!owners.length) {
-    if (env.ALLOW_OPEN_AUDIO === '1') return { ok: true, id: id ?? 'open' };
-    return { ok: false, res: json({ error: 'Audio generation is locked. Set OWNER_NS (see Settings → Cloud voices → owner id).' }, 403) };
-  }
-  if (!id || !owners.includes(id)) return { ok: false, res: json({ error: 'This sync code is not allowed to use cloud audio.' }, 403) };
-  return { ok: true, id };
+  const id = code ? await ownerId(code) : url?.searchParams.get('o') ?? null;
+  if (!owners.length) return env.ALLOW_OPEN_AUDIO === '1' ? { ok: true, id: id ?? 'open' } : { ok: false, why: 'locked' };
+  if (!id) return { ok: false, why: 'nosync' };
+  return owners.includes(id) ? { ok: true, id } : { ok: false, why: 'forbidden' };
+}
+async function owner(request, env, url) {
+  const a = await cloudAccess(request, env, url);
+  if (a.ok) return a;
+  return { ok: false, res: json({ error: a.why === 'locked' ? 'Audio generation is locked. Set OWNER_NS (see Settings → Cloud voices → owner id).' : 'This sync code is not allowed to use cloud audio.' }, 403) };
 }
 
 // ---------- usage meter (D1 when bound, else KV-like) ----------

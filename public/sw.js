@@ -1,5 +1,5 @@
 // Service worker: app shell offline + previously opened chapters readable offline.
-const SHELL = 'rzr-shell-v18';
+const SHELL = 'rzr-shell-v19';
 const DATA = 'rzr-data-v1';
 const SHELL_FILES = ['./', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest', 'js/app.js', 'js/speech.js', 'js/text.js', 'js/voices.js', 'js/store.js', 'js/sync.js', 'js/cloud.js', 'js/presets.js', 'js/mp3.js', 'icons/icon.svg', 'icons/icon-192.png'];
 
@@ -15,7 +15,8 @@ self.addEventListener('fetch', e => {
   if (url.pathname.startsWith('/api/')) {
     // Network first; fall back to the last copy when offline.
     e.respondWith(fetch(e.request).then(r => {
-      if (r.ok) { const copy = r.clone(); caches.open(DATA).then(c => c.put(e.request, copy)); }
+      // 200 only: a chapter that is still being machine-translated answers 202 and shouldn't be kept.
+      if (r.status === 200) { const copy = r.clone(); caches.open(DATA).then(c => c.put(e.request, copy)); }
       return r;
     }).catch(() => caches.match(e.request)));
     return;
