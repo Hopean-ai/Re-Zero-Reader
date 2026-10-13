@@ -33,10 +33,11 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseIndexPage, parseEpisode, storyEpisodes, episodeUrl, indexPageUrl, NAROU_API, PER_PAGE } from '../shared/syosetu.js';
 import { planParts, translatePart, assemble, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
-import { deeplPart } from '../shared/deepl.js';
-import { LABEL_SYSTEM, labelPrompt, parseLabels, speechLines } from '../shared/labels.js';
+import { deeplPart, DEEPL_INSTRUCTIONS, ENGINE_VERSION, glossaryEntries } from '../shared/deepl.js';
+import { LABEL_SYSTEM, labelPrompt, parseLabels, parsePronouns, pronounInstructions, speechLines } from '../shared/labels.js';
 import { classifyBlock, isSeparator } from '../shared/parse.js';
 import { PRESET_CAST } from '../public/js/presets.js';
+import { STYLE_GUIDE } from '../shared/mtl-guide.js';
 import { compare, reportMarkdown } from './mtl-compare.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -102,6 +103,11 @@ async function reference(arc, num) {
 const owner = new Map();
 for (const [n, p] of Object.entries(PRESET_CAST.cast)) { owner.set(n, n); for (const a of p.aliases ?? []) owner.set(a, n); }
 const canon = l => owner.get(l) ?? l;
+// Known character names: the preset cast with its aliases, and the style guide's character index (full names
+// and each part), so a label can be told apart from ??? and descriptions ("Young Man").
+const KNOWN = new Set(owner.keys());
+for (const m of STYLE_GUIDE.matchAll(/^#### (.+)$/gm)) { const n = m[1].replace(/\(.*?\)/g, '').trim(); KNOWN.add(n); for (const p of n.split(' ')) if (/^[A-Z]/.test(p) && p.length > 2) KNOWN.add(p); }
+const named = l => l !== '???' && KNOWN.has(canon(l.trim()));
 
 // ---------- evaluation through the reader's server (its DeepL and Anthropic keys) ----------
 // DeepL requests go through POST /api/mtl/eval unchanged; Claude requests carry the local LABEL_SYSTEM, so
@@ -117,6 +123,7 @@ const VARIANTS = {
   doc: { mode: 'doc' },
   'doc-q': { mode: 'doc', model: 'quality_optimized' },
   'doc-qi': { mode: 'doc', model: 'quality_optimized', instructions: INSTRUCTIONS },
+  'doc-qb': { mode: 'doc', model: 'quality_optimized', instructions: DEEPL_INSTRUCTIONS },
 };
 // The judge for --judge: rates each machine-translated line against the Japanese (a second opinion on
 // accuracy that chrF, which only measures overlap with the reference's wording, can't give).
@@ -159,39 +166,44 @@ async function judgeChapter(dir, src, parts, chapter, refSegs, res) {
     return { text: r.body.text, usage: r.body.usage };
   });
   const scores = {}, tags = {};
-  for (const l of got.text.split('\n')) { const m = l.trim().match(/^\[(\d+)\]\s*([012])\b\s*(\w+)?/); if (m) { scores[m[1]] = +m[2]; if (m[2] === '2') tags[m[3] ?? '?'] = (tags[m[3] ?? '?'] ?? 0) + 1; } }
+  for (const l of got.text.split('\n')) { const m = l.trim().match(/^\[(\d+)\]\s*([012])\b[\s,:;.()\-–—]*([a-z]+)?/i); if (m) { scores[m[1]] = +m[2]; if (m[2] === '2') tags[m[3] ?? '?'] = (tags[m[3] ?? '?'] ?? 0) + 1; } }
   const v = Object.values(scores), major = v.filter(x => x === 2).length, minor = v.filter(x => x === 1).length;
   return { lines: v.length, items: items.length, major, minor, majorRate: +(major / Math.max(1, v.length)).toFixed(3), minorRate: +(minor / Math.max(1, v.length)).toFixed(3), tags, usd: got.usage?.usd ?? 0, scores };
 }
 
-async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, judge = false, quiet = false } = {}) {
+async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, pronouns: withPronouns = false, speakers: withSpeakers = false, labelEffort = null, judge = false, quiet = false } = {}) {
   const dir = path.join(root, '.routine', 'mtl-eval', `a${arc}-c${num}`);
   await fs.mkdir(dir, { recursive: true });
   const { entry, ref } = await reference(arc, num);
   const src = await cached(path.join(dir, 'src.json'), async () => { const jp = await jpChapter(arc, num); return { title: jp.title, lines: jp.lines, url: jp.url, episode: jp.episode }; });
-  const o = opts ?? VARIANTS[variant] ?? fail(`unknown variant ${variant}`);
-  const st = await api('GET', '/mtl/status');
-  if (!st.ok) fail(st.body.error);
-  const plan = { parts: planParts(src.lines, settings({}).partChars) };
-  const upto = partsWanted ? Math.min(+partsWanted, plan.parts.length) : plan.parts.length;
-  const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o };
-  // Cached per variant and per version of the engine and glossary (shared/deepl.js, the style guide).
-  const engine = (await fs.readFile(path.join(root, 'shared/deepl.js'), 'utf8')) + (await fs.readFile(path.join(root, 'shared/mtl-guide.js'), 'utf8'));
-  const tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o) + engine)}`;
-  const parts = [];
-  for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `deepl-${tag}-p${k}.json`), () => deeplPart({ d, src, plan, k })));
-  let labeled = null;
-  if (withLabels) {
-    const want = speechLines(src);
+  let o = opts ?? VARIANTS[variant] ?? fail(`unknown variant ${variant}`);
+  // Claude's reading of the Japanese (labels and pronouns) comes first, so the pronouns can go to DeepL.
+  let lab = null;
+  const want = speechLines(src);
+  if (withLabels || withPronouns || withSpeakers) {
     const user = labelPrompt({ arc, src, want, known: [] });
-    const lab = await cached(path.join(dir, `labels-${hash(LABEL_SYSTEM + user)}.json`), async () => {
-      const r = await api('POST', '/mtl/eval', { claude: { system: LABEL_SYSTEM, user } });
+    lab = await cached(path.join(dir, `labels-${hash(LABEL_SYSTEM + user + (labelEffort ?? ''))}.json`), async () => {
+      const r = await api('POST', '/mtl/eval', { claude: { system: LABEL_SYSTEM, user, ...(labelEffort ? { effort: labelEffort } : {}) } });
       if (r.ok) return { text: r.body.text, stop: r.body.stop, model: r.body.model, usage: r.body.usage };
       if (r.body.declined) return { declined: true, error: r.body.error, usage: r.body.usage };
       throw new Error(r.body.error ?? `HTTP ${r.status}`);
     });
-    labeled = { status: lab.declined ? 'declined' : 'done', labels: lab.declined ? {} : parseLabels(lab.text, want), usage: lab.usage, model: lab.model ?? null, want: want.length };
   }
+  const pronouns = withPronouns && lab && !lab.declined ? parsePronouns(lab.text) : null;
+  if (pronouns) o = { ...o, instructions: [...(o.instructions ?? []), ...pronounInstructions(pronouns)] };
+  const st = await api('GET', '/mtl/status');
+  if (!st.ok) fail(st.body.error);
+  const plan = { parts: planParts(src.lines, settings({}).partChars) };
+  const upto = partsWanted ? Math.min(+partsWanted, plan.parts.length) : plan.parts.length;
+  const speakers = withSpeakers && lab && !lab.declined ? parseLabels(lab.text, want) : null;
+  const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o, ...(speakers ? { speakers } : {}) };
+  // Cached per variant, engine version and glossary.
+  const engine = ENGINE_VERSION + glossaryEntries();
+  const tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o) + engine + (speakers ? JSON.stringify(speakers) : ''))}`;
+  const parts = [];
+  for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `deepl-${tag}-p${k}.json`), () => deeplPart({ d, src, plan, k })));
+  let labeled = null;
+  if (withLabels) labeled = { status: lab.declined ? 'declined' : 'done', labels: lab.declined ? {} : parseLabels(lab.text, want), usage: lab.usage, model: lab.model ?? null, want: want.length };
   const partial = { ...src, lines: src.lines.slice(0, plan.parts[upto - 1].to) };
   const chapter = await assemble({ id: `eval--a${arc}-c${num}`, arc, url: src.url, host: 'ncode.syosetu.com', jp: { num } }, partial, parts, {}, labeled);
   // With --parts, compare against the matching share of the reference only.
@@ -202,15 +214,16 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
     let acc = 0; const cut = refSegs.findIndex(x => (acc += x.text.length) > total * Math.min(1, share * 1.08));
     refSegs = cut === -1 ? refSegs : refSegs.slice(0, cut + 1);
   }
-  const res = compare(chapter.segments, refSegs, { canon });
+  const res = compare(chapter.segments, refSegs, { canon, named });
   if (parts.some(p => p.glossary === false)) console.log(`  WARNING: a part was translated without the glossary`);
   let verdict = null;
   if (judge) verdict = await judgeChapter(dir, src, parts, chapter, refSegs, res);
   const out = `${tag}${upto < plan.parts.length ? `-p${upto}` : ''}${withLabels ? '-labels' : ''}`;
+  if (pronouns && !quiet) console.log(`  pronouns: ${Object.keys(pronouns).length} characters`);
   await fs.writeFile(path.join(dir, `mtl-${out}.json`), JSON.stringify(chapter, null, 1));
   await fs.writeFile(path.join(dir, `report-${out}.md`), reportMarkdown(`Arc ${arc} chapter ${num} (DeepL ${tag}) vs ${ref.title}`, res, { reference: entry.id, episode: src.url, parts: `${upto}/${plan.parts.length}`, deepl: o }));
   const m = res.metrics;
-  const row = { arc, num, parts: `${upto}/${plan.parts.length}`, chars: chapter.mtl.usage.input, chrF: m.chrF, coverage: m.coverage, lengthRatio: m.lengthRatio,
+  const row = { arc, num, parts: `${upto}/${plan.parts.length}`, chars: parts.reduce((s, p) => s + (p.usage?.input ?? 0), 0), chrF: m.chrF, coverage: m.coverage, lengthRatio: m.lengthRatio,
     modelType: parts.map(p => p.modelType).find(Boolean) ?? null, labels: m.speakerAgreement, labelUsd: labeled?.usage?.usd ?? 0, labeledLines: labeled ? `${Object.keys(labeled.labels).length}/${labeled.want}` : null, judge: verdict };
   await fs.writeFile(path.join(dir, `metrics-${out}.json`), JSON.stringify({ ...row, metrics: m }, null, 1));
   if (!quiet) {
@@ -279,13 +292,13 @@ if (cmd === 'status') {
         console.log(''); fail(b.error === 'quota' ? `monthly budget reached ($${b.usedUsd} of $${b.capUsd})` : b.error ?? `HTTP ${r.status}`);
       }
       tries = 0;
-      process.stdout.write(`${b.done}/${b.total}${b.stage === 'labels' ? ' (speaker labels next)' : ''} `);
+      process.stdout.write(`${b.done}/${b.total} `);
     }
   }
 
 } else if (cmd === 'eval-set' || (cmd === 'eval' && !args.includes('--claude'))) {
-  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge');
-  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge };
+  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), speakers = has(args, '--speakers'), labelEffort = flag(args, '--label-effort');
+  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, speakers, labelEffort };
   if (cmd === 'eval') { const arc = +args[0], num = +args[1]; if (!arc || !num) fail('usage: eval <arc> <chapter> [flags]'); await serverEval(arc, num, o); process.exit(0); }
   const rows = [];
   for (const [arc, num] of EVAL_SET) {
@@ -301,6 +314,7 @@ if (cmd === 'status') {
   const J = rows.filter(r => r.judge), jl = J.reduce((s, r) => s + r.judge.lines, 0);
   const jt = {}; for (const r of J) for (const [k, v] of Object.entries(r.judge.tags)) jt[k] = (jt[k] ?? 0) + v;
   console.log(`mean: chrF ${avg('chrF')} · coverage ${avg('coverage')} · length ${avg('lengthRatio')} · DeepL chars ${rows.reduce((s, r) => s + r.chars, 0)}${n ? ` · labels exact ${wavg('exact')}, same voice ${wavg('sameVoice')}, loose ${wavg('loose')} over ${n} lines` : ''}`);
+  if (n) console.log(`label disagreements: wrong character ${wavg('wrongCharacter')} · reveal timing ${wavg('revealTiming')} · unnamed wording ${wavg('unnamedWording')}`);
   if (jl) console.log(`judge over ${jl} lines: major ${(J.reduce((s, r) => s + r.judge.major, 0) / jl).toFixed(3)}, minor ${(J.reduce((s, r) => s + r.judge.minor, 0) / jl).toFixed(3)} · ${JSON.stringify(jt)} · $${J.reduce((s, r) => s + r.judge.usd, 0).toFixed(2)}`);
   process.exit(0);
 

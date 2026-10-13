@@ -15,10 +15,11 @@ D1 (`sync` table: synced settings), R2 (generated audio), Google Cloud TTS. See 
 - **Machine translation** (README Phase 6): chapters missing in English are translated from the Japanese web novel
   (syosetu n2267be) by Claude Sonnet 5.5: `shared/syosetu.js` (gaps), `shared/mtl.js` (translation),
   `shared/mtl-guide.js` (WCT style guide, regenerate with `node scripts/mtl-guide.mjs`). Engine: DeepL
-  (`shared/deepl.js`) when the `DEEPL_API_KEY` Pages secret is set, with speaker labels added by Claude from the Japanese
-  (`shared/labels.js`, line numbers and names only; needs `ANTHROPIC_API_KEY`), else Claude (`ANTHROPIC_API_KEY`). No
-  fallback model and no retry after a Claude decline. Locked behind cloud voice access (same `OWNER_NS` check as audio).
-  CLI `node scripts/mtl.mjs` (status / translate / relabel / eval against WCT);
+  (`shared/deepl.js`) when the `DEEPL_API_KEY` Pages secret is set: Claude first reads the Japanese (`shared/labels.js`;
+  replies with line numbers, speaker names and pronouns only; needs `ANTHROPIC_API_KEY`), then DeepL translates with that
+  as context; else Claude (`ANTHROPIC_API_KEY`). No fallback model and no retry after a Claude decline. DeepL API Free
+  allows one glossary per account. Locked behind cloud voice access (same `OWNER_NS` check as audio).
+  CLI `node scripts/mtl.mjs` (status / translate / relabel / eval / eval-set against WCT through the server's keys);
   offline tests `node scripts/mtl-test.mjs`. Eval output and `.r2/` hold chapter text: never commit them.
 - Voices: WaveNet by default (cheapest); avoid `en-US-Wavenet-B` (no Neural2 twin). Chirp 3: HD voices have no pitch.
 - Local dev: `node dev/server.mjs` (port 8787). Scratch files go in `.routine/` (gitignored).

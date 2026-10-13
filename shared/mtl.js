@@ -7,8 +7,9 @@
 // a minute; every part sees the chapter so far in English, the previous chapter's ending and the names
 // already chosen, so names, speaker labels and tone stay consistent.
 //
-// With DeepL as the engine, Claude adds the speaker labels afterwards (shared/labels.js): one more step
-// after the last part, reading the Japanese and answering with line numbers and names only.
+// With DeepL as the engine, Claude first reads the chapter's Japanese (shared/labels.js) and answers with
+// line numbers, speaker names and each character's pronouns only; DeepL then translates the parts with that
+// as context (who says each line, pronoun instructions), and the labels go on the finished lines.
 //
 //   GET  /api/chapter/mtl--…        the translated chapter, or 202 {mtl: {status, done, total}} (owner only)
 //   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only;
@@ -29,8 +30,8 @@ import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
-import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries } from './deepl.js';
-import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
+import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, DEEPL_DEFAULTS } from './deepl.js';
+import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parsePronouns, pronounInstructions, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -224,7 +225,7 @@ function mockReply(user) {
 }
 
 export const configured = env => env.MTL_PROVIDER === 'mock' || (settings(env).engine === 'deepl' ? !!env.DEEPL_API_KEY : hasAnthropic(env));
-const jobPrefix = cfg => (cfg.engine === 'deepl' ? 'd1' : MTL_PROMPT_VERSION);
+const jobPrefix = cfg => (cfg.engine === 'deepl' ? 'd2' : MTL_PROMPT_VERSION);
 
 function anthropic(env) {
   if (!hasAnthropic(env)) throw Object.assign(new Error('Machine translation is not set up: the server has no ANTHROPIC_API_KEY.'), { status: 501 });
@@ -280,8 +281,13 @@ function addUp(calls) {
 
 // Translate part k: one call, then (only if lines are missing or untranslated) one repair call. A part
 // that still has gaps throws instead of being saved, so nothing is ever dropped silently.
-export async function translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail }) {
-  if (client.deepl) return deeplPart({ d: client.deepl, src, plan, k });
+export async function translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail, hints = {} }) {
+  if (client.deepl) {
+    // Claude's reading of the chapter, when there is one: who says each line, and each character's pronouns.
+    const o = { ...DEEPL_DEFAULTS, ...client.deepl.opts };
+    const pronouns = o.model && hints.pronouns ? pronounInstructions(hints.pronouns, 10 - (o.instructions?.length ?? 0)) : [];
+    return deeplPart({ d: { ...client.deepl, opts: { ...o, instructions: [...(o.instructions ?? []), ...pronouns] }, ...(hints.speakers ? { speakers: hints.speakers } : {}) }, src, plan, k });
+  }
   const calls = [];
   // Every error carries the usage of the calls made so far (a decline on the repair request included).
   const call = user => callModel(client, cfg, user).then(r => { calls.push(r); return r; }, e => { e.calls = [...calls, ...(e.calls ?? [])]; throw e; });
@@ -332,7 +338,7 @@ export async function labelChapter({ client, cfg, arc, src, known = [] }) {
     if (r.stop === 'max_tokens') throw Object.assign(new Error('the speaker labels were cut off'), { status: 502, calls });
     return { status: 'declined', labels: {}, usage: addUp(calls), model: r.model, reason: declined(r.text || 'empty reply', calls, task).message };
   }
-  return { status: 'done', labels, usage: addUp(calls), model: r.model };
+  return { status: 'done', labels, pronouns: parsePronouns(r.text), usage: addUp(calls), model: r.model };
 }
 
 // A generous estimate of one labeling request, for the budget check: the cached system prompt written
@@ -542,6 +548,11 @@ async function labelStep({ env, cfg, state, store, row, plan, base, entry, src, 
     plan.labelTries = (plan.labelTries ?? 0) + 1;
     await store.put(`${base}/plan.json`, plan);
     const why = String(e.error?.error?.message ?? e.message ?? e).slice(0, 240);   // the API's own message, not the raw body
+    // An account out of credit, or a key Anthropic refuses, won't fix itself in a minute: go on without labels.
+    if (e.status === 401 || e.status === 403 || /credit balance|billing/i.test(why)) {
+      labeled = { status: 'skipped', reason: `the Anthropic API refused: ${why}`, labels: {}, usage: ZERO(), model: null };
+      return labeled;
+    }
     if (plan.labelTries < 3) throw Object.assign(new Error(`Adding speaker labels failed: ${why}`), { status: 502, stage: 'labels' });
     labeled = { status: 'error', reason: `the labeling request failed: ${why}`, labels: {}, usage: ZERO(), model: null };
   }
@@ -572,13 +583,15 @@ export async function mtlChapter(request, env, entry, { prevId, nextId }) {
   if (row0Declined(await stateStore(env).get(entry.id), settings(env))) await stateStore(env).update(entry.id, { status: 'new', error: null });
   if (done) return json({ ...done, order: entry.order, prevId, nextId });
   const row = await stateStore(env).get(entry.id), cfg = settings(env);
-  // Every part translated and only the speaker labels to go: say so.
-  const plan = row?.job && row.done && row.done >= row.parts - 1 ? await blobs(env).get(`mtl/${entry.id}/${row.job}/plan.json`) : null;
+  // Where the job is: Claude reading the chapter (labels and pronouns, the first step), or DeepL's parts.
+  const plan = row?.job ? await blobs(env).get(`mtl/${entry.id}/${row.job}/plan.json`) : null;
+  const read = plan?.labels ? !!(await blobs(env).get(`mtl/${entry.id}/${row.job}/labels.json`)) : true;
+  const where = plan ? { stage: read ? 'translate' : 'labels', partsDone: Math.max(0, (row.done ?? 0) - (plan.labels && read ? 1 : 0)), partsTotal: plan.parts.length } : {};
   return json({
     id: entry.id, order: entry.order, arc: entry.arc, title: entry.title, tocTitle: entry.title, sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     segments: [], stats: summarize([]), prevId, nextId,
     mtl: { status: ['error', 'declined'].includes(row?.status) ? row.status : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null,
-      configured: configured(env), engine: cfg.engine, labels: cfg.labels, ...(plan?.labels && row.done >= plan.parts.length ? { stage: 'labels' } : {}) },
+      configured: configured(env), engine: cfg.engine, labels: cfg.labels, ...where },
   }, 202);
 }
 
@@ -691,7 +704,21 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         plan.labels = true; plan.labelTries = 0;
         await store.put(`${base}/plan.json`, plan);
       }
-      let worked = false;
+      // DeepL chapters: Claude reads the Japanese first (speaker labels and pronouns), in a request of its own,
+      // so that DeepL can be told who says each line and which pronouns each character takes.
+      const labelsKey = `${base}/labels.json`;
+      let labeled = plan.labels && !redo ? await store.get(labelsKey) : null;
+      const stepsDone = () => parts.length + (labeled ? 1 : 0);
+      const more = () => ({ stage: plan.labels && !labeled ? 'labels' : 'translate', partsDone: parts.length, partsTotal: plan.parts.length });
+      if (plan.labels && !labeled) {
+        labeled = await labelStep({ env, cfg, state, store, row, plan, base, entry, src, id });
+        await store.put(labelsKey, { ...labeled, at: new Date().toISOString() });
+        if (labeled.status === 'done') await store.put('mtl/speakers.json', countLabels(await store.get('mtl/speakers.json') ?? {}, labeled.labels));
+        if (parts.length < plan.parts.length) {
+          await state.update(id, { done: stepsDone(), error: null, status: 'running' });
+          return json({ ...progress(await state.get(id)), ...more() });
+        }
+      }
       if (parts.length < plan.parts.length) {
         const k = parts.length;
         const m = monthKey(), used = await state.usage(m);
@@ -705,15 +732,16 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         for (const p of parts) Object.assign(done, p.lines);
         const terms = { ...(await store.get('mtl/terms.json') ?? {}), ...plan.terms };
         let prevChapterTail = [];
-        if (k === 0 && toc.chapters[idx - 1]) {
+        if (k === 0 && toc.chapters[idx - 1] && !client.deepl) {
           try {
             const prev = await loadChapter(toc.chapters[idx - 1].id, request);
             prevChapterTail = (prev.segments ?? []).filter(s => s.type !== 'break').slice(-30).map(s => s.type === 'dialogue' ? `${s.speaker ?? '(unnamed)'}: [${s.text}]` : s.text);
           } catch { /* previous chapter not available (e.g. not translated yet): no context */ }
         }
+        const hints = labeled?.status === 'done' ? { speakers: labeled.labels, pronouns: labeled.pronouns } : {};
         let part;
         try {
-          part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail });
+          part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail, hints });
         } catch (e) {
           if (e.calls) { const u = addUp(e.calls); await state.addUsage(m, u); await state.update(id, { cost: (row.cost ?? 0) + u.usd }); row.cost = (row.cost ?? 0) + u.usd; }
           if (e.tooLong && plan.parts[k].to - plan.parts[k].from > 8) {
@@ -722,7 +750,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
             plan.parts.splice(k, 1, { from, to: mid }, { from: mid, to });
             await store.put(`${base}/plan.json`, plan);
             await state.update(id, { parts: steps(plan), error: null });
-            return json(progress(await state.get(id)));
+            return json({ ...progress(await state.get(id)), ...more() });
           }
           throw e;
         }
@@ -732,21 +760,9 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         await store.put(`${base}/plan.json`, plan);
         await state.addUsage(m, part.usage);
         row.cost = (row.cost ?? 0) + part.usage.usd;
-        await state.update(id, { done: parts.length, cost: row.cost, error: null, status: 'running' });
-        worked = true;
+        await state.update(id, { done: stepsDone(), cost: row.cost, error: null, status: 'running' });
       }
       if (parts.length === plan.parts.length) {
-        // DeepL chapters: the speaker labels are the last step, a request of their own.
-        let labeled = null;
-        if (plan.labels) {
-          labeled = redo ? null : await store.get(`${base}/labels.json`);
-          if (!labeled && worked) return json({ ...progress(await state.get(id)), stage: 'labels' });
-          if (!labeled) {
-            labeled = await labelStep({ env, cfg, state, store, row, plan, base, entry, src, id });
-            await store.put(`${base}/labels.json`, { ...labeled, at: new Date().toISOString() });
-            if (labeled.status === 'done') await store.put('mtl/speakers.json', countLabels(await store.get('mtl/speakers.json') ?? {}, labeled.labels));
-          }
-        }
         const chapter = await assemble(entry, src, parts, { job: row.job, costUsd: +(row.cost ?? 0).toFixed(4) }, labeled);
         await store.put(`mtl/${id}/chapter.json`, chapter);
         await store.put('mtl/terms.json', { ...(await store.get('mtl/terms.json') ?? {}), ...plan.terms });
@@ -754,7 +770,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         await onDone?.(id);
         return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, ...(labeled ? { labels: chapter.mtl.labels } : {}) });
       }
-      return json(progress(await state.get(id)));
+      return json({ ...progress(await state.get(id)), ...more() });
     } catch (e) {
       // A failed relabel leaves the finished chapter as it was.
       const status = redo ? 'done' : e.declined ? 'declined' : 'error';

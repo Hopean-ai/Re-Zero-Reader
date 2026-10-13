@@ -20,10 +20,19 @@ import { speechOf } from './labels.js';
 const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
 
-// How parts are sent. `model`: DeepL's model_type (null: DeepL's default); `instructions`: DeepL custom
-// instructions (they need the quality-optimized model); `context`: source lines before the part sent as
-// context. MTL_DEEPL_OPTIONS (JSON) overrides them.
-export const DEEPL_DEFAULTS = { mode: 'lines', model: null, instructions: [], context: 5 };
+// Bump when a change alters what deeplPart returns for the same input (the eval cache is keyed on it).
+export const ENGINE_VERSION = 'd2';
+// Custom instructions for the quality-optimized model (DeepL allows ten, 300 characters each). Honorifics
+// are left to the glossary: an instruction to keep them made DeepL add suffixes the Japanese doesn't have.
+export const DEEPL_INSTRUCTIONS = [
+  'This is a chapter of a Japanese fantasy web novel. Write natural, fluent English prose as a skilled literary translator would.',
+  'Narration is third person and past tense, often slipping into the point-of-view character\'s thoughts; keep that.',
+  'Translate every sentence completely; do not add, merge or leave out anything.',
+];
+// How parts are sent, chosen by checking against WCT's translations (README, Phase 6): the part as one
+// document, DeepL's quality-optimized model, the instructions above (plus each chapter's pronouns, added by
+// mtl.js). `context`: source lines before the part sent as context. MTL_DEEPL_OPTIONS (JSON) overrides them.
+export const DEEPL_DEFAULTS = { mode: 'doc', model: 'quality_optimized', instructions: DEEPL_INSTRUCTIONS, context: 5 };
 export function deeplOptions(env = {}) {
   try { return { ...DEEPL_DEFAULTS, ...JSON.parse(env.MTL_DEEPL_OPTIONS || '{}') }; } catch { return { ...DEEPL_DEFAULTS }; }
 }
@@ -195,12 +204,15 @@ export async function deeplPart({ d, src, plan, k }) {
   }
   let chars = 0, calls = 0, used = null;
   if (o.mode === 'doc' && jobs.some(j => !got[j.n])) {
-    const xml = jobs.filter(j => !got[j.n]).map(j => `<l i="${j.n}">${escXml(plain(j.line))}</l>`).join('\n');
+    // With d.speakers (Claude's labels, read before translating), a speech line carries its speaker in a tag
+    // DeepL keeps as it is: context for who says it, removed again afterwards.
+    const who = n => { const s = d.speakers?.[n]; return s && s !== '-' && s !== '???' ? `<sp>${escXml(s)}</sp>` : ''; };
+    const xml = jobs.filter(j => !got[j.n]).map(j => `<l i="${j.n}">${j.speech ? who(j.n) : ''}${escXml(plain(j.line))}</l>`).join('\n');
     const context = src.lines.slice(Math.max(0, from - o.context), from).filter(l => !isSeparator(l)).map(plain).join('\n');
-    const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(context ? { context } : {}) };
+    const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(d.speakers ? { ignore_tags: ['sp'] } : {}), ...(context ? { context } : {}) };
     const res = await translate(body);
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
-    for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2]).trim();
+    for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2].replace(/<sp>[\s\S]*?<\/sp>\s*/g, '')).trim();
   }
   // 'lines' mode, and any line the document came back without: one text per line, preceding lines as context.
   const rest = jobs.filter(j => !got[j.n]);

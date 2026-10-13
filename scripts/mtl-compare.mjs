@@ -124,13 +124,16 @@ function style(segs) {
 }
 
 // `canon` maps a speaker label to its voice profile (preset cast aliases), so Abel/Vincent count as the same voice.
-export function compare(mtl, ref, { canon = x => x } = {}) {
+// `named(label)` says whether a label names a known character; disagreements are then split into a wrong
+// character (both name someone, different voices), reveal timing (a name on one side, ??? or a description on
+// the other) and unnamed wording (neither names anyone: "Worker" vs "Young Man").
+export function compare(mtl, ref, { canon = x => x, named = () => false } = {}) {
   const A = mtl.filter(s => s.type !== 'break'), B = ref.filter(s => s.type !== 'break');
   const pairs = align(A, B);
   const len = segs => segs.reduce((s, x) => s + x.text.length, 0);
   const label = s => (s?.speaker ?? '(none)').trim();
   const loose = l => fold(l).toLowerCase().replace(/[^a-z?&,]+/g, '');
-  let dlg = 0, exact = 0, voice = 0, looseOk = 0;
+  let dlg = 0, exact = 0, voice = 0, looseOk = 0, wrong = 0, timing = 0, wording = 0;
   const confusion = new Map();
   for (const p of pairs) {
     if (!p.a.length || !p.b.length || (p.sim < 0.25 && !p.paraphrase)) continue;
@@ -141,7 +144,11 @@ export function compare(mtl, ref, { canon = x => x } = {}) {
     if (la === lb) exact++;
     if (canon(la) === canon(lb)) voice++;
     if (loose(canon(la)) === loose(canon(lb))) looseOk++;
-    else { const k = `${lb} → ${la}`; confusion.set(k, (confusion.get(k) ?? 0) + 1); }
+    else {
+      const k = `${lb} → ${la}`; confusion.set(k, (confusion.get(k) ?? 0) + 1);
+      const na = la.split(/\s*(?:&|,)\s*/).some(named), nb = lb.split(/\s*(?:&|,)\s*/).some(named);
+      if (na && nb) wrong++; else if (na || nb) timing++; else wording++;
+    }
   }
   const matchedRef = new Set(pairs.filter(p => p.a.length && (p.sim >= 0.12 || p.paraphrase)).flatMap(p => p.b));
   const unmatchedRef = B.map((s, j) => ({ j, s })).filter(x => !matchedRef.has(x.j));
@@ -154,7 +161,8 @@ export function compare(mtl, ref, { canon = x => x } = {}) {
     segments: { mtl: A.length, ref: B.length, mtlDialogue: A.filter(s => s.type === 'dialogue').length, refDialogue: B.filter(s => s.type === 'dialogue').length },
     lengthRatio: +(len(A) / Math.max(1, len(B))).toFixed(3),
     coverage: +(1 - unmatchedRef.reduce((s, x) => s + x.s.text.length, 0) / Math.max(1, len(B))).toFixed(3),
-    speakerAgreement: dlg ? { comparedLines: dlg, exact: +(exact / dlg).toFixed(3), sameVoice: +(voice / dlg).toFixed(3), loose: +(looseOk / dlg).toFixed(3) } : null,
+    speakerAgreement: dlg ? { comparedLines: dlg, exact: +(exact / dlg).toFixed(3), sameVoice: +(voice / dlg).toFixed(3), loose: +(looseOk / dlg).toFixed(3),
+      wrongCharacter: +(wrong / dlg).toFixed(3), revealTiming: +(timing / dlg).toFixed(3), unnamedWording: +(wording / dlg).toFixed(3) } : null,
     speakerConfusion: [...confusion].sort((x, y) => y[1] - x[1]).slice(0, 20).map(([k, v]) => `${k} ×${v}`),
     speakers: { mtl: speakers(A), ref: speakers(B) },
     namesOnlyInRef: pn(pb, pa).slice(0, 30),

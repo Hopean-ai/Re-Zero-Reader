@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
 import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter } from '../shared/mtl.js';
 import { speechLines, parseLabels, applyLabels, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM } from '../shared/labels.js';
-import { deeplPart, polish, wordless } from '../shared/deepl.js';
+import { deeplPart, polish, wordless, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
 import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
@@ -323,6 +323,11 @@ test('comparison: alignment, speaker agreement, chrF', () => {
 
 // ---------- DeepL engine (stubbed DeepL; the text is made up) ----------
 // `claude(body)` answers Anthropic Messages requests sent to https://claude.test: {text, stop} or {status}.
+// DeepL's answer in the stubs: plain texts, or an XML document with one <l> per line (speaker tags kept).
+const fakeEn = t => (t === '本当に？' || t === '「本当に？」' ? '“Really?”' : `EN(${t})`);
+const fakeTranslate = body => (body.tag_handling === 'xml'
+  ? body.text.map(t => ({ text: t.replace(/<l i="(\d+)">(<sp>[\s\S]*?<\/sp>)?([\s\S]*?)<\/l>/g, (_, n, sp = '', x) => `<l i="${n}">${sp}${fakeEn(x)}</l>`) }))
+  : body.text.map(t => ({ text: fakeEn(t) })));
 function stubDeepL(log, claude = null) {
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -330,37 +335,52 @@ function stubDeepL(log, claude = null) {
     if (claude && u.startsWith('https://claude.test/')) {
       log.push({ url: u, body });
       const r = claude(body), headers = { 'content-type': 'application/json' };
-      if (r.status) return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'stub failure' } }), { status: r.status, headers });
+      if (r.status) return new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: r.message ?? 'stub failure' } }), { status: r.status, headers });
       return new Response(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: body.model, content: [{ type: 'text', text: r.text ?? '' }],
         stop_reason: r.stop ?? 'end_turn', stop_sequence: null, stop_details: null, usage: { input_tokens: 20000, output_tokens: 3000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }), { headers });
     }
     log.push({ url: u, body, auth: init.headers.authorization });
     if (u.endsWith('/v2/usage')) return new Response(JSON.stringify({ character_count: 1234, character_limit: 500000 }));
     if (u.endsWith('/v2/glossaries')) return new Response(JSON.stringify({ glossary_id: 'g-1' }));
-    return new Response(JSON.stringify({ translations: body.text.map(t => ({ text: t === '本当に？' ? '“Really?”' : `EN(${t})` })) }));
+    return new Response(JSON.stringify({ translations: fakeTranslate(body) }));
   };
   return () => { globalThis.fetch = real; };
 }
 
-test('DeepL engine: one line each, speech as [text], glossary, title, free key costs nothing', async () => {
+test('DeepL engine: document and line modes, speech as [text], glossary, title, free key costs nothing', async () => {
   const log = [], restore = stubDeepL(log);
   try {
     const cfg = settings({ DEEPL_API_KEY: 'k:fx' });
     assert.equal(cfg.engine, 'deepl');
-    const kv = new Map();
-    const client = { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v) } } };
+    const kv = new Map(), store = { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v) };
     const src = { title: '第十章１　『朝』', lines: ['今日は晴《は》れだった。', '「本当に？」', '△▼△▼△▼△', '彼女は笑った。'] };
-    const part = await translatePart({ client, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
-    assert.deepEqual(part.lines, { 1: 'EN(今日は晴れだった。)', 2: '[Really?]', 3: '△▼△▼△▼△', 4: 'EN(彼女は笑った。)' });
+    const want = { 1: 'EN(今日は晴れだった。)', 2: '[Really?]', 3: '△▼△▼△▼△', 4: 'EN(彼女は笑った。)' };
+    // The default: the part as one XML document, quality-optimized model, custom instructions.
+    let part = await translatePart({ client: { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: store } }, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
+    assert.deepEqual(part.lines, want);
     assert.equal(part.title, 'EN(朝)');
     assert.equal(part.usage.usd, 0);
     assert.equal(log[0].url, 'https://api-free.deepl.com/v2/glossaries');
     assert.equal(log[0].auth, 'DeepL-Auth-Key k:fx');
     assert.match(log[0].body.entries, /^.+\t.+$/m);
-    const tr = log[1].body;
-    assert.deepEqual(tr.text, ['今日は晴れだった。', '本当に？', '彼女は笑った。']);
-    assert.equal(tr.glossary_id, 'g-1');
-    await translatePart({ client, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
+    const doc = log[1].body;
+    assert.deepEqual(doc.text, ['<l i="1">今日は晴れだった。</l>\n<l i="2">「本当に？」</l>\n<l i="4">彼女は笑った。</l>']);
+    assert.equal(doc.tag_handling, 'xml');
+    assert.equal(doc.model_type, 'quality_optimized');
+    assert.deepEqual(doc.custom_instructions, DEEPL_INSTRUCTIONS);
+    assert.equal(doc.glossary_id, 'g-1');
+    // With Claude's reading: who says each line (kept out of the translation) and the pronouns.
+    part = await translatePart({ client: { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: store, opts: DEEPL_DEFAULTS } }, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {},
+      hints: { speakers: { 2: 'Emilia' }, pronouns: { Emilia: 'she' } } });
+    assert.deepEqual(part.lines, want);
+    const hinted = log.at(-2).body;
+    assert.match(hinted.text[0], /<l i="2"><sp>Emilia<\/sp>「本当に？」<\/l>/);
+    assert.deepEqual(hinted.ignore_tags, ['sp']);
+    assert.match(hinted.custom_instructions.at(-1), /Emilia she\/her/);
+    // Line mode: one text per line, the lines before as context.
+    part = await translatePart({ client: { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: store, opts: { mode: 'lines', model: null, instructions: [] } } }, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
+    assert.deepEqual(part.lines, want);
+    assert.deepEqual(log.at(-2).body.text, ['今日は晴れだった。', '本当に？', '彼女は笑った。']);
     assert.equal(log.filter(x => x.url.endsWith('/v2/glossaries')).length, 1);   // glossary made once
     const ch = await assemble({ id: 'mtl--a10-c1', arc: 10, jp: { num: 1 } }, src, [part]);
     assert.deepEqual(ch.segments.map(x => x.type), ['narration', 'dialogue', 'break', 'narration']);
@@ -411,7 +431,7 @@ test('speaker labels: which lines, reading the reply, putting them on the lines'
   const counts = countLabels({ 'Young Soldier': 1 }, { 2: 'Emilia', 3: '???', 5: '-', 7: 'Young Soldier', 8: 'Bearded Man' });
   assert.deepEqual(counts, { 'Young Soldier': 2, Emilia: 1, 'Bearded Man': 1 });
   assert.deepEqual(knownLabels(counts), ['Young Soldier', 'Bearded Man']);     // speaker-list names aren't repeated
-  assert.match(LABEL_SYSTEM, /only line numbers and speaker labels/);
+  assert.match(LABEL_SYSTEM, /only line numbers, speaker labels and pronouns/);
 });
 
 test('settings: labels only for DeepL with an Anthropic key', () => {
@@ -464,29 +484,34 @@ test('assembled DeepL chapter with speaker labels', async () => {
 const LABEL_ENV = { ALLOW_OPEN_AUDIO: '1', MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx', ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_BASE_URL: 'https://claude.test' };
 const asked = log => log.filter(x => x.url.startsWith('https://claude.test/'));
 
-test('API, DeepL + Anthropic key: Claude labels the speakers as the last step', async () => {
-  const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>' }));
+const deeplDocs = log => log.filter(x => x.url.endsWith('/v2/translate') && x.body.tag_handling === 'xml');
+
+test('API, DeepL + Anthropic key: Claude reads the chapter first; DeepL gets who speaks and the pronouns', async () => {
+  const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia: she\n</pronouns>' }));
   try {
     const { env, kv, r2 } = memoryEnv(LABEL_ENV);
     const toc = kv.get('toc:v4:p3');
-    let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
-    assert.deepEqual([r.body.stage, r.body.done, r.body.total], ['labels', 1, 2]);   // the DeepL part; the labels are next
-    assert.equal(asked(log).length, 0);
-    assert.equal((await call(env, '/api/chapter/mtl--a10-c2')).body.mtl.stage, 'labels');
-    r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });            // step 1: Claude's reading
+    assert.deepEqual([r.body.stage, r.body.done, r.body.total, r.body.partsDone, r.body.partsTotal], ['translate', 1, 2, 0, 1]);
+    assert.equal(asked(log).length, 1);
+    assert.equal(deeplDocs(log).length, 0);
+    const req = asked(log)[0].body;
+    assert.equal(req.model, 'claude-sonnet-5-5');
+    assert.equal(req.fallbacks, undefined);
+    assert.match(req.messages[0].content, /\[2\] 「本当に？」[\s\S]*<label_lines>\n2\n<\/label_lines>/);
+    assert.deepEqual([(await call(env, '/api/chapter/mtl--a10-c2')).body.mtl.stage, (await call(env, '/api/chapter/mtl--a10-c2')).body.mtl.partsDone], ['translate', 0]);
+    r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });                  // the DeepL part, then the chapter
     assert.equal(r.body.status, 'done');
     assert.equal(r.body.labels.status, 'done');
-    const req = asked(log);
-    assert.equal(req.length, 1);
-    assert.equal(req[0].body.model, 'claude-sonnet-5-5');
-    assert.equal(req[0].body.fallbacks, undefined);
-    assert.match(req[0].body.messages[0].content, /\[2\] 「本当に？」[\s\S]*<label_lines>\n2\n<\/label_lines>/);
+    const doc = deeplDocs(log)[0].body;
+    assert.match(doc.text[0], /<l i="2"><sp>Emilia<\/sp>「本当に？」<\/l>/);
+    assert.ok(doc.custom_instructions.some(x => /Emilia she\/her/.test(x)));
     kv.set('toc:v4:p3', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
     const said = r.body.segments.find(x => x.type === 'dialogue');
     assert.deepEqual([said.speaker, said.text], ['Emilia', 'Really?']);
     assert.deepEqual([r.body.mtl.model, r.body.mtl.labels.status], ['deepl', 'done']);
-    assert.ok(r.body.mtl.usage.usd > 0);                                    // DeepL Free costs nothing; the labels do
+    assert.ok(r.body.mtl.usage.usd > 0);                                    // DeepL Free costs nothing; Claude's reading does
     assert.deepEqual(JSON.parse(r2.get('mtl/speakers.json')), { Emilia: 1 });
     const st = (await call(env, '/api/mtl/status')).body;
     assert.equal(st.labels, true);
@@ -516,20 +541,22 @@ test('API: a labeling decline stands; the chapter is finished without labels', a
   } finally { restore(); }
 });
 
-test('API: failed labeling is tried three times, then skipped; Add speaker labels redoes only the labels', async () => {
+test('API: failed labeling is tried three times, then DeepL goes on without; Add speaker labels redoes only the labels', async () => {
   let failing = true;
   const log = [], restore = stubDeepL(log, () => (failing ? { status: 400 } : { text: '<labels>\n[2] Emilia\n</labels>' }));
   try {
     const { env, kv } = memoryEnv(LABEL_ENV);
     const toc = kv.get('toc:v4:p3');
     const translate = body => call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', ...body } });
-    await translate();                                                      // the DeepL part
     let r = await translate();
     assert.deepEqual([r.status, r.body.status, r.body.stage], [502, 'error', 'labels']);
     assert.match(r.body.error, /speaker labels/);
     assert.equal((await translate()).status, 502);
-    r = await translate();                                                  // third failure: finished without labels
+    r = await translate();                                                  // third failure: on without labels
+    assert.deepEqual([r.status, r.body.stage, r.body.done], [200, 'translate', 1]);
+    r = await translate();
     assert.deepEqual([r.body.status, r.body.labels.status], ['done', 'error']);
+    assert.equal(deeplDocs(log)[0].body.ignore_tags, undefined);           // no speaker hints to give
     kv.set('toc:v4:p3', toc);
     assert.equal((await translate({ relabel: true })).status, 502);          // a failed relabel keeps the chapter as it was
     assert.equal((await call(env, '/api/mtl/status')).body.chapters[0].status, 'done');
@@ -542,6 +569,19 @@ test('API: failed labeling is tried three times, then skipped; Add speaker label
     assert.equal(r.body.segments.find(x => x.type === 'dialogue').speaker, 'Emilia');
     assert.equal(log.filter(x => x.url.endsWith('/v2/translate')).length, 2);   // DeepL translated it once (lines + title)
     assert.equal(asked(log).length, 5);
+  } finally { restore(); }
+});
+
+test('API: an Anthropic account out of credit skips the labels at once', async () => {
+  const log = [], restore = stubDeepL(log, () => ({ status: 400, message: 'Your credit balance is too low to access the Anthropic API.' }));
+  try {
+    const { env } = memoryEnv(LABEL_ENV);
+    let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    assert.deepEqual([r.status, r.body.stage], [200, 'translate']);
+    r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    assert.deepEqual([r.body.status, r.body.labels.status], ['done', 'skipped']);
+    assert.match(r.body.labels.reason, /credit balance/);
+    assert.equal(asked(log).length, 1);
   } finally { restore(); }
 });
 
@@ -581,7 +621,7 @@ test('DeepL glossaries: room is made under the account limit, a vanished one is 
     const body = JSON.parse(init.body);
     if (!allowanceLeft) return new Response('{"message":"Quota exceeded"}', { status: 456 });
     if (body.glossary_id && !glossaries.some(g => g.glossary_id === body.glossary_id)) return new Response('{"message":"Glossary not found"}', { status: 404 });
-    return new Response(JSON.stringify({ translations: body.text.map(t => ({ text: `EN(${t})` })) }));
+    return new Response(JSON.stringify({ translations: fakeTranslate(body) }));
   };
   try {
     const kv = new Map(), d = { key: 'k:fx', base: 'https://api-free.deepl.com', kv: { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v), delete: async k => kv.delete(k) } };

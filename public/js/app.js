@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-13.3';
+export const APP_VERSION = '2026-10-13.4';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -430,11 +430,12 @@ function renderPending() {
   else if (m.status === 'declined') msg = m.error ?? 'Claude declined to translate this chapter.';
   else if (m.status === 'error' || m.status === 'quota') { msg = `The translation stopped: ${m.error ?? 'unknown error'}`; retry = true; }
   else if (m.status === 'busy') msg = `Another device is translating this chapter${total ? ` (part ${Math.min(done + 1, total)} of ${total})` : ''}…`;
-  else if (m.stage === 'labels') msg = 'Adding speaker labels (the last step)…';
-  else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}${m.labels ? ' (the last part is the speaker labels)' : ''}…` : 'Starting the translation…';
+  else if (m.stage === 'labels') msg = 'Claude is reading the chapter: who says each line, and each character’s pronouns…';
+  else if (m.partsTotal) msg = `Translating part ${Math.min((m.partsDone ?? 0) + 1, m.partsTotal)} of ${m.partsTotal}…`;
+  else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}…` : 'Starting the translation…';
   $('#reader').innerHTML = `<h1>${esc(chapter.tocTitle || chapter.title)}</h1>
     <div class="mtl-wait">
-      <p>No English translation of this chapter exists yet, so it is being machine-translated from the Japanese web novel${m.engine === 'deepl' ? ' by DeepL' : m.engine === 'claude' ? ' by Claude' : ''}, with names and terms from the Witch Cult Translations style guide${m.engine === 'deepl' && m.labels ? ', and Claude adds the speaker labels' : ''}. It's kept once done.</p>
+      <p>No English translation of this chapter exists yet, so it is being machine-translated from the Japanese web novel${m.engine === 'deepl' ? ' by DeepL' : m.engine === 'claude' ? ' by Claude' : ''}, with names and terms from the Witch Cult Translations style guide${m.engine === 'deepl' && m.labels ? '; Claude first reads the Japanese to work out who says each line' : ''}. It's kept once done.</p>
       <div class="meter-bar"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div>
       <p class="note">${esc(msg)}</p>
       ${retry ? '<div class="flex"><button class="btn" id="mtlRetry">Try again</button></div>' : ''}
@@ -855,7 +856,7 @@ async function renderMtlBox() {
     const j = await getJSON(`${API}/mtl/status`, { 'x-sync-code': sync.code });
     const n = j.chapters.filter(c => c.status === 'done').length;
     $('#mtlUse').textContent = j.configured
-      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.engine === 'deepl' ? `DeepL${j.labels ? `, speaker labels by ${j.labelModel}` : ', without speaker labels'}` : j.model}).`
+      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.engine === 'deepl' ? `DeepL${j.labels ? `, speaker labels by ${j.labelModel}` : ', without speaker labels'}` : j.model}).${j.deepl?.limit ? ` DeepL: ${j.deepl.used.toLocaleString()} of ${j.deepl.limit.toLocaleString()} characters this month.` : ''}`
       : 'Not set up on the server yet: it needs a DEEPL_API_KEY secret.';
   } catch (e) { $('#mtlUse').textContent = e.message; }
 }

@@ -25,7 +25,7 @@ export const LABEL_RULES = `You work out who speaks each line of dialogue in a c
 
 These translations are made solely for the personal use of the reader app's owner, for their own reading and listening. The app is private: translated chapters are available only on the owner's own devices, behind the same lock as the app's generated audio, and are never published, shared or sold.
 
-Your reply is only line numbers and speaker labels. Don't translate, quote, summarize or comment on the text.
+Your reply is only line numbers, speaker labels and pronouns. Don't translate, quote, summarize or comment on the text.
 
 # Input
 - The chapter's Japanese text, one numbered line per paragraph: [n] text.
@@ -38,20 +38,37 @@ Your reply is only line numbers and speaker labels. Don't translate, quote, summ
 - In a back-and-forth between two people, lines alternate unless the text says otherwise.
 
 # Labels
-- The character's short name in English, as WCT uses it (usually the given name). When the character is in the speaker list below, use that exact spelling; otherwise the style guide's spelling, or the spelling in <earlier_labels>.
-- A character who speaks in a scene before the narration has said who they are is labelled ??? — even when their voice or verbal tics make it obvious, because WCT leaves that reveal to the narration (this often happens at the start of a chapter or scene). From the moment the narration names or clearly identifies them, use their name.
-- When the narration only describes them, use that description until it names them, keeping what sets them apart (Bearded Man, Masked Woman, Young Soldier rather than just Man, Woman or Soldier) so that different unnamed people get different voices; reuse the same label for the same person.
+Label each line the way WCT would at that point of the chapter: read in order, and use only what the narration has told the reader by then.
+- A speaker the narration has identified in this scene: the English of what this chapter's narration calls them. When the narration uses a codename, alias or title (often written in 『』), the label is that codename in English, even if the style guide's character index files the character under a real name the chapter never uses (the style guide's notes on speaker tags come first). Otherwise use the character's short name, as WCT does (usually the given name); when the character is in the speaker list below, use that exact spelling, otherwise the style guide's, or the spelling in <earlier_labels>.
+- A voice whose speaker the narration hasn't shown yet: ???. This happens most in the first lines of a chapter or scene, and when someone joins a scene: the line comes first and the narration shows who spoke only afterwards. Label those lines ??? even though later lines, the voice, or your knowledge of the story make it clear who it was; from the line where the narration shows the speaker, use their name or description.
+- Someone the narration has shown or described but not named, or whose name the point-of-view character doesn't know yet: the narration's own description, not ???, keeping what sets them apart (Bearded Man, Masked Woman, Young Soldier rather than just Man, Woman or Soldier) so that different unnamed people get different voices. Keep that label until the narration gives the name. Never name a character from what you know of the wider story.
+- A name counts only from the line where this chapter's narration has used it; a character merely called by name in someone's speech doesn't count. When the speaker list has the character under another name than this chapter's narration uses (an alias), use the narration's name: the reader gives known aliases the same voice.
+- Work through the chapter in order, keeping track of whom the narration has shown, described and named so far in each scene. Each label must be a name the narration has already used, a description it has already given, or ???. For example, in this made-up passage:
+  [1] 「遅いぞ」
+  [2] 振り向いたスバルの前で、背の高い男が壁にもたれていた。
+  [3] 「悪い、道に迷った」
+  [4] 「言い訳はいい。行くぞ」
+  [5] 男――ガストンは、そう言って歩き出した。
+  [6] 「おい、待てよガストン！」
+  the labels are [1] ??? (the speaker is shown only in line 2), [3] Subaru, [4] Tall Man (shown and described, not yet named), [6] Subaru, and Gaston for the man from line 5 on.
 - Two people speaking together: A & B. More: A, B & C. A crowd: a plural label (Soldiers, Villagers, Everyone).
 - A listed 『…』 line that nobody says (a title, a sign, written words): a single hyphen, -.
 - Labels are plain names: no colons, brackets, quotes or notes.
 
+# Pronouns
+The machine translation can't see gender in Japanese, which usually leaves pronouns out. In <pronouns>, list every character who appears in the chapter (speaking or not) with the pronoun the English narration should use for them: he, she, they or it. Use the same English names as your labels (for an unnamed character, the description you labelled them with; leave out ???). Decide from the Japanese (彼, 彼女, how the narration and other characters treat them) and the style guide: a crossdressing character gets he, unless the scene is seen through someone unaware of it.
+
 # Reply
-One line for every number in <label_lines>, in order, inside <labels>, and nothing else:
+One line for every number in <label_lines>, in order, inside <labels>; then the pronouns, one character per line; nothing else:
 <labels>
 [12] Emilia
 [13] Subaru
 [15] ???
 </labels>
+<pronouns>
+Emilia: she
+Subaru: he
+</pronouns>
 
 # Speaker list
 Labels the reader already uses for recurring characters (exact spellings): ${SPEAKERS}.
@@ -72,6 +89,36 @@ export function labelPrompt({ arc, src, want, known = [] }) {
   return out.join('\n\n');
 }
 
+// Character names the reader knows: the preset cast with its aliases, and the style guide's character index
+// (full names and each part of them).
+let KNOWN = null;
+export function knownNames() {
+  if (KNOWN) return KNOWN;
+  KNOWN = new Set();
+  for (const [n, p] of Object.entries(PRESET_CAST.cast)) { KNOWN.add(n); for (const a of p.aliases ?? []) KNOWN.add(a); }
+  for (const m of STYLE_GUIDE.matchAll(/^#### (.+)$/gm)) {
+    const n = m[1].replace(/\(.*?\)/g, '').trim();
+    KNOWN.add(n);
+    for (const part of n.split(' ')) if (/^[A-Z]/.test(part) && part.length > 2) KNOWN.add(part);
+  }
+  return KNOWN;
+}
+function distance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+// A label that isn't a known name but is one or two letters away from exactly one known name (a spelling
+// slip such as Etzo for Ezzo) becomes that name; anything else stays as it is.
+export function normalizeLabel(label, known = knownNames()) {
+  if (label === '???' || label === '-' || known.has(label)) return label;
+  if (/[&,]/.test(label)) return label.split(/\s*(&|,)\s*/).map(p => (p === '&' || p === ',' ? p : normalizeLabel(p, known))).join(' ').replace(/ ,/g, ',');
+  if (label.length < 4 || /\s/.test(label)) return label;
+  const near = [...known].filter(k => !/\s/.test(k) && Math.abs(k.length - label.length) <= 2 && distance(k.toLowerCase(), label.toLowerCase()) <= (label.length >= 7 ? 2 : 1));
+  return near.length === 1 ? near[0] : label;
+}
+
 // "???", or a name of letters, digits, spaces and ' ’ . & , - (up to 40 characters, like parse.js allows).
 const NAME = /^(?:\?{3}|[\p{L}\p{N}][\p{L}\p{N} '’.&,-]{0,39})$/u;
 
@@ -87,9 +134,35 @@ export function parseLabels(text, want) {
     if (!m || !wanted.has(+m[1]) || labels[m[1]] != null) continue;
     const label = m[2].trim().replace(/^["“']+|["”']+$/g, '').replace(/\s*[:：]$/, '').trim();
     if (/^[-–—]$/.test(label)) labels[m[1]] = '-';
-    else if (!JP.test(label) && NAME.test(label)) labels[m[1]] = label;
+    else if (!JP.test(label) && NAME.test(label)) labels[m[1]] = normalizeLabel(label);
   }
   return labels;
+}
+
+// {English name: 'he' | 'she' | 'they' | 'it'} from the <pronouns> part of the reply.
+export function parsePronouns(text) {
+  const body = (text.match(/<pronouns>([\s\S]*?)(?:<\/pronouns>|$)/) ?? [])[1] ?? '';
+  const out = {};
+  for (const raw of body.split('\n')) {
+    const m = raw.trim().replace(/^[-•]\s*/, '').match(/^(.{1,40}?)\s*[:：]\s*(he|she|they|it)\b/i);
+    if (m && m[1] !== '???' && !JP.test(m[1]) && NAME.test(m[1])) out[m[1]] = m[2].toLowerCase();
+  }
+  return out;
+}
+
+// DeepL custom instructions (at most `room`, 300 characters each) that pin each character's pronouns.
+const FORMS = { he: 'he/him', she: 'she/her', they: 'they/them', it: 'it/its' };
+export function pronounInstructions(pronouns = {}, room = 6) {
+  const out = [];
+  let cur = '';
+  for (const [name, p] of Object.entries(pronouns)) {
+    const item = `${name} ${FORMS[p]}`;
+    const head = out.length ? 'More pronouns: ' : 'Pronouns for the characters (use exactly these): ';
+    if (cur && (cur + '; ' + item + '.').length > 300) { out.push(cur + '.'); cur = ''; if (out.length >= room) return out; }
+    cur = cur ? `${cur}; ${item}` : head + item;
+  }
+  if (cur && out.length < room) out.push(cur + '.');
+  return out;
 }
 
 // Puts the labels on the translated lines: [text] → Name: [text]; a line nobody says becomes narration.
