@@ -124,11 +124,19 @@ if (cmd === 'status') {
   for (const id of ids) {
     if (!toc.chapters.some(c => c.id === id && c.kind === 'mtl')) fail(`${id} is not a machine-translation chapter`);
     process.stdout.write(`${id}: `);
+    let uploaded = false;
     for (let tries = 0; ;) {
       const r = await api('POST', '/mtl/translate', { id });
       const b = r.body;
       if (b.status === 'done') { console.log(`done${b.title ? ` (${b.title})` : ''}`); break; }
       if (b.status === 'busy') { process.stdout.write('(busy) '); await new Promise(res => setTimeout(res, (b.retryAfter ?? 15) * 1000)); continue; }
+      if (!r.ok && b.code === 'source-blocked' && !uploaded) {
+        // syosetu turned the server away: fetch the Japanese page from here and hand it over.
+        const jp = parseEpisode(await getText(toc.chapters.find(c => c.id === id).url));
+        const up = await api('POST', '/mtl/source', { id, title: jp.title, lines: jp.lines });
+        if (!up.ok) { console.log(''); fail(up.body.error ?? `HTTP ${up.status}`); }
+        uploaded = true; process.stdout.write('(source sent) '); continue;
+      }
       if (!r.ok) {
         if (r.status >= 500 && r.status !== 501 && ++tries <= 2) { process.stdout.write('(retrying) '); await new Promise(res => setTimeout(res, 8000 * tries)); continue; }
         console.log(''); fail(b.error === 'quota' ? `monthly budget reached ($${b.usedUsd} of $${b.capUsd})` : b.error ?? `HTTP ${r.status}`);

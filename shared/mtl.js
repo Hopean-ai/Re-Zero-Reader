@@ -398,7 +398,20 @@ export async function mtlTitles(env) {
 // The syosetu episode list. The Narou API gives the episode count; each index page (100 episodes) is
 // cached under a key that includes how many episodes it should hold, so only the last page is refetched
 // when a new episode appears.
+// When syosetu can't be reached (it sometimes turns Cloudflare away), the last complete list is used, so
+// the machine-translation chapters don't drop out of the reading list.
 export async function loadJpIndex(env, fetchText) {
+  try {
+    const eps = await fetchJpIndex(env, fetchText);
+    await env.CACHE?.put('jpidx:v1:last', JSON.stringify(eps));
+    return eps;
+  } catch (e) {
+    const last = env.CACHE && JSON.parse((await env.CACHE.get('jpidx:v1:last')) || 'null');
+    if (last) return last;
+    throw e;
+  }
+}
+async function fetchJpIndex(env, fetchText) {
   const kv = env.CACHE;
   let total = null, first = null;
   try { total = JSON.parse(await fetchText(NAROU_API, 'application/json')).find(x => x.general_all_no)?.general_all_no ?? null; } catch { /* use the pager */ }
@@ -418,17 +431,22 @@ export async function loadJpIndex(env, fetchText) {
   return out;
 }
 
-// The Japanese text of an episode, fetched once and kept.
+// The Japanese text of an episode, fetched once and kept. If syosetu turns the server away, the owner's
+// CLI can fetch the page itself and hand it over (POST /api/mtl/source); both go through checkSource.
+function checkSource(entry, ep) {
+  const norm = s => (s ?? '').normalize('NFKC').replace(/\s+/g, '');
+  const lines = (ep.lines ?? []).filter(l => typeof l === 'string' && l.trim());
+  if (!lines.length || lines.length > 5000 || lines.some(l => l.length > 5000)) throw Object.assign(new Error(`no usable text for ${entry.url}`), { status: 422 });
+  if (entry.jp?.title && norm(ep.title) !== norm(entry.jp.title)) throw Object.assign(new Error(`${entry.url} now holds “${ep.title}”, not “${entry.jp.title}”; the episode list changed, try again in a few hours`), { status: 409 });
+  return { episode: entry.jp?.episode ?? null, url: entry.url, title: ep.title, lines, fetchedAt: new Date().toISOString() };
+}
 async function source(env, entry, fetchText) {
   const store = blobs(env);
   const key = `mtl/${entry.id}/src.json`;
   let src = await store.get(key);
   if (src) return src;
-  const ep = parseEpisode(await fetchText(entry.url));
-  const norm = s => (s ?? '').normalize('NFKC').replace(/\s+/g, '');
-  if (!ep.lines.length) throw Object.assign(new Error(`no text found at ${entry.url}`), { status: 502 });
-  if (entry.jp?.title && norm(ep.title) !== norm(entry.jp.title)) throw Object.assign(new Error(`${entry.url} now holds “${ep.title}”, not “${entry.jp.title}”; the episode list changed, try again in a few hours`), { status: 409 });
-  src = { episode: entry.jp?.episode ?? null, url: entry.url, title: ep.title, lines: ep.lines.filter(Boolean), fetchedAt: new Date().toISOString() };
+  try { src = checkSource(entry, parseEpisode(await fetchText(entry.url))); }
+  catch (e) { if (/upstream (403|429)/.test(e.message)) e.code = 'source-blocked'; throw e; }
   await store.put(key, src);
   return src;
 }
@@ -464,6 +482,17 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   const a = await owner(request, env); if (!a.ok) return a.res;
   const cfg = settings(env);
   const state = stateStore(env);
+
+  // The Japanese text of a chapter, fetched by the owner's CLI when syosetu blocks the server.
+  if (path === '/api/mtl/source' && request.method === 'POST') {
+    const { id, title, lines } = await request.json();
+    const { value: toc } = await getToc();
+    const entry = toc.chapters.find(c => c.id === id);
+    if (!entry || entry.kind !== 'mtl') return json({ error: `not a machine-translation chapter: ${id}` }, 404);
+    const store = blobs(env), key = `mtl/${id}/src.json`;
+    if (!(await store.get(key))) await store.put(key, checkSource(entry, { title, lines }));
+    return json({ ok: true });
+  }
 
   if (path === '/api/mtl/status') {
     const m = monthKey();
@@ -555,7 +584,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     } catch (e) {
       const status = e.declined ? 'declined' : 'error';
       await state.update(id, { status, error: String(e.message ?? e).slice(0, 300) });
-      return json({ ...progress(await state.get(id)), status, error: String(e.message ?? e) }, e.status ?? 502);
+      return json({ ...progress(await state.get(id)), status, error: String(e.message ?? e), ...(e.code ? { code: e.code } : {}) }, e.status ?? 502);
     } finally {
       await state.unlock(id);
     }

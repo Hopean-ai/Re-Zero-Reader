@@ -243,6 +243,18 @@ test('API: pending → translate → finished chapter; owner only; replaced chap
   assert.ok(r.body.usage.usd > 0);
 });
 
+test('API: the owner can hand over the Japanese text when syosetu blocks the server', async () => {
+  const { env, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1' });
+  r2.delete('mtl/mtl--a10-c2/src.json');
+  let r = await call(env, '/api/mtl/source', { body: { id: 'mtl--a10-c2', title: '第十章９　『別』', lines: ['あ'] } });
+  assert.equal(r.status, 409);                                   // wrong episode: refused
+  r = await call(env, '/api/mtl/source', { body: { id: 'mtl--a10-c2', title: SRC.title, lines: SRC.lines } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(JSON.parse(r2.get('mtl/mtl--a10-c2/src.json')).lines, SRC.lines);
+  r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+  assert.notEqual(r.body.status, 'error');
+});
+
 test('API: Translate again runs a new job to the end while the old translation keeps being served', async () => {
   const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PART_CHARS: '1500' });
   const toc = kv.get('toc:v4:p3');

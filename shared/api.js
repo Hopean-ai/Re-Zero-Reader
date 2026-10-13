@@ -46,21 +46,25 @@ async function cached(env, key, ttl, producer) {
   return { value, cache: 'miss' };
 }
 
-async function upstream(url, accept = 'text/html') {
+async function upstream(url, accept = 'text/html', ua = UA) {
   if (!isAllowedUrl(url)) throw new Error(`host not allowed: ${new URL(url).hostname}`);
-  const r = await fetch(url, { headers: { 'user-agent': UA, accept }, redirect: 'follow' });
+  const r = await fetch(url, { headers: { 'user-agent': ua, accept }, redirect: 'follow' });
   if (!r.ok) throw new Error(`upstream ${r.status} for ${url}`);
   return r;
 }
 
 const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p3`;
-// Upstream text with two retries for network errors and 5xx (syosetu and the proxies in between hiccup).
+// Upstream text with two retries for network errors, 5xx, and 403/429 (syosetu sometimes turns away
+// requests from Cloudflare; the retries back off and identify as a regular browser).
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
 async function fetchText(url, accept) {
+  let blocked = false;
   for (let k = 0; ; k++) {
-    try { return await (await upstream(url, accept)).text(); }
+    try { return await (await upstream(url, accept, blocked ? BROWSER_UA : UA)).text(); }
     catch (e) {
-      if (k >= 2 || /host not allowed|upstream 4\d\d/.test(e.message)) throw e;
-      await new Promise(r => setTimeout(r, 1500 * (k + 1)));
+      blocked = /upstream (403|429)/.test(e.message);
+      if (k >= 2 || /host not allowed/.test(e.message) || (/upstream 4\d\d/.test(e.message) && !blocked)) throw e;
+      await new Promise(r => setTimeout(r, (blocked ? 4000 : 1500) * (k + 1)));
     }
   }
 }
