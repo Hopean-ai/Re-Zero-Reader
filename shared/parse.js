@@ -96,6 +96,12 @@ export function trimBoilerplate(blocks) {
 const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"' };
 // "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”"
 const LABELED = /^([^:：\[\]「」『』“”"\n]{1,40}?)\s*[:：]\s*([\[「『“"])([\s\S]*)$/;
+// Label with the colon missing or typed as "." / ";": "??? [text]", "Subaru “text”", "Emilia「text」".
+// Only name-like labels ("???" or up to three capitalized words) followed by a single complete
+// quote, so narration such as "Subaru grinned. “…”" or "The “Hag” was …" stays narration.
+// 『』 is left out: it marks titles and displayed text ("Time Limit『Condition: Unlimited』").
+const LABELED_LOOSE = /^(\?+|\p{Lu}[\p{L}'’-]*(?: \p{Lu}[\p{L}'’-]*){0,2})\s*[.;；]?\s*([\[「“"])([^\[\]「」“”"]+)([\]」”"])$/u;
+const NOT_A_NAME = /^(a|an|and|but|he|i|it|now|or|she|so|that|the|then|there|they|this|we|yet|you)$/i;
 
 function unwrap(opener, body) {
   const closer = CLOSERS[opener];
@@ -116,6 +122,10 @@ export function classifyBlock(text) {
   const m = t.match(LABELED);
   if (m && /\S/.test(m[1]) && !/^(https?|tl ?note|note)$/i.test(m[1].trim())) {
     return { type: 'dialogue', speaker: m[1].trim(), text: unwrap(m[2], m[3]) };
+  }
+  const l = t.match(LABELED_LOOSE);
+  if (l && CLOSERS[l[2]] === l[4] && !NOT_A_NAME.test(l[1])) {
+    return { type: 'dialogue', speaker: l[1], text: l[3].trim() };
   }
   // Unlabeled speech that is the whole paragraph: [—!]  /  “...”  /  「...」
   const first = t[0];
