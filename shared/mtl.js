@@ -14,6 +14,8 @@
 //   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only;
 //                                   {relabel: true} redoes speaker labels that were skipped or failed
 //   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
+//   POST /api/mtl/eval              relay for `scripts/mtl.mjs eval`: DeepL / Claude requests with the server's
+//                                   keys, to check the translator against existing translations (owner only)
 //
 // Storage: blobs in R2 (env.AUDIO) under mtl/<id>/ — src.json (the Japanese lines), <job>/plan.json,
 // <job>/p<k>.json (translated lines), <job>/labels.json (speaker labels), chapter.json (the finished
@@ -27,7 +29,7 @@ import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
-import { deeplPart, deeplBase, deeplEstimate } from './deepl.js';
+import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId } from './deepl.js';
 import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
@@ -237,7 +239,7 @@ export function makeClient(env) {
   if (env.MTL_PROVIDER === 'mock') return { mock: true };
   if (settings(env).engine === 'deepl') {
     if (!env.DEEPL_API_KEY) throw Object.assign(new Error('Machine translation is not set up: the server has no DEEPL_API_KEY.'), { status: 501 });
-    return { deepl: { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE } };
+    return { deepl: { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE, opts: deeplOptions(env) } };
   }
   return anthropic(env);
 }
@@ -600,7 +602,40 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   if (path === '/api/mtl/status') {
     const m = monthKey();
     return json({ month: m, usage: await state.usage(m), capUsd: cfg.capUsd, model: cfg.model, effort: cfg.effort,
-      engine: cfg.engine, labels: cfg.labels, labelModel: cfg.labels ? cfg.labelModel : null, configured: configured(env), chapters: await state.all() });
+      engine: cfg.engine, labels: cfg.labels, labelModel: cfg.labels ? cfg.labelModel : null, configured: configured(env),
+      deepl: await deeplUsage(env), chapters: await state.all() });
+  }
+
+  // Relay for scripts/mtl.mjs eval: the translator's DeepL and Claude requests, made with the server's keys
+  // so the keys never leave it. Nothing is stored; Claude's cost counts toward the monthly budget.
+  if (path === '/api/mtl/eval' && request.method === 'POST') {
+    const { deepl, claude } = await request.json();
+    if (deepl) {
+      if (!env.DEEPL_API_KEY) return json({ error: 'The server has no DEEPL_API_KEY.' }, 501);
+      const d = { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE };
+      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d) });   // the server's glossary
+      if (deepl.path === '/v2/usage') return json(await deeplUsage(env));
+      if (deepl.path !== '/v2/translate' || JSON.stringify(deepl.body ?? {}).length > 120_000) return json({ error: 'not allowed' }, 400);
+      const r = await fetch(`${d.base}/v2/translate`, { method: 'POST', headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, body: JSON.stringify(deepl.body) });
+      return new Response(await r.text(), { status: r.status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store' } });
+    }
+    if (claude) {
+      if (!hasAnthropic(env)) return json({ error: 'The server has no ANTHROPIC_API_KEY.' }, 501);
+      if (typeof claude.system !== 'string' || typeof claude.user !== 'string' || claude.system.length + claude.user.length > 400_000) return json({ error: 'not allowed' }, 400);
+      const m = monthKey(), used = await state.usage(m);
+      if (used.usd + 0.5 > cfg.capUsd) return json({ error: 'quota', usedUsd: +used.usd.toFixed(2), capUsd: cfg.capUsd }, 429);
+      try {
+        const r = await callModel(anthropic(env), { model: claude.model || cfg.labelModel, effort: claude.effort || cfg.effort }, claude.user, { system: claude.system, task: 'label the speakers in this chapter' });
+        const u = addUp([r]);
+        await state.addUsage(m, u);
+        return json({ text: r.text, stop: r.stop, model: r.model, usage: u });
+      } catch (e) {
+        const u = addUp(e.calls ?? []);
+        if (u.calls) await state.addUsage(m, u);
+        return json({ error: String(e.message ?? e), declined: !!e.declined, usage: u }, e.status ?? 502);
+      }
+    }
+    return json({ error: 'nothing to do' }, 400);
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {

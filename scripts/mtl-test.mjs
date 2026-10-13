@@ -325,7 +325,7 @@ test('comparison: alignment, speaker agreement, chrF', () => {
 function stubDeepL(log, claude = null) {
   const real = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    const u = String(url), body = JSON.parse(init.body);
+    const u = String(url), body = init?.body ? JSON.parse(init.body) : {};
     if (claude && u.startsWith('https://claude.test/')) {
       log.push({ url: u, body });
       const r = claude(body), headers = { 'content-type': 'application/json' };
@@ -334,6 +334,7 @@ function stubDeepL(log, claude = null) {
         stop_reason: r.stop ?? 'end_turn', stop_sequence: null, stop_details: null, usage: { input_tokens: 20000, output_tokens: 3000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }), { headers });
     }
     log.push({ url: u, body, auth: init.headers.authorization });
+    if (u.endsWith('/v2/usage')) return new Response(JSON.stringify({ character_count: 1234, character_limit: 500000 }));
     if (u.endsWith('/v2/glossaries')) return new Response(JSON.stringify({ glossary_id: 'g-1' }));
     return new Response(JSON.stringify({ translations: body.text.map(t => ({ text: t === '本当に？' ? '“Really?”' : `EN(${t})` })) }));
   };
@@ -488,6 +489,7 @@ test('API, DeepL + Anthropic key: Claude labels the speakers as the last step', 
     assert.deepEqual(JSON.parse(r2.get('mtl/speakers.json')), { Emilia: 1 });
     const st = (await call(env, '/api/mtl/status')).body;
     assert.equal(st.labels, true);
+    assert.deepEqual(st.deepl, { free: true, used: 1234, limit: 500000 });
     assert.ok(st.usage.usd > 0);
     assert.deepEqual([st.chapters[0].status, st.chapters[0].done, st.chapters[0].parts], ['done', 2, 2]);
   } finally { restore(); }
@@ -539,5 +541,24 @@ test('API: failed labeling is tried three times, then skipped; Add speaker label
     assert.equal(r.body.segments.find(x => x.type === 'dialogue').speaker, 'Emilia');
     assert.equal(log.filter(x => x.url.endsWith('/v2/translate')).length, 2);   // DeepL translated it once (lines + title)
     assert.equal(asked(log).length, 5);
+  } finally { restore(); }
+});
+
+test('API: the eval relay uses the server keys, only for the owner, and counts Claude cost', async () => {
+  const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>' }));
+  try {
+    const { env } = memoryEnv(LABEL_ENV);
+    const relay = body => call(env, '/api/mtl/eval', { body });
+    let r = await relay({ deepl: { path: '/v2/translate', body: { text: ['本当に？'], source_lang: 'JA', target_lang: 'EN-US' } } });
+    assert.equal(r.body.translations[0].text, '“Really?”');
+    assert.equal(log.at(-1).auth, 'DeepL-Auth-Key k:fx');
+    assert.equal((await relay({ deepl: { path: '/v2/glossaries' } })).body.glossary_id, 'g-1');   // the server's glossary
+    assert.equal((await relay({ deepl: { path: '/v2/glossaries/g-1' } })).status, 400);
+    r = await relay({ claude: { system: 'Label the speakers.', user: '[1] 「本当に？」' } });
+    assert.match(r.body.text, /Emilia/);
+    assert.equal(asked(log)[0].body.system[0].text, 'Label the speakers.');
+    assert.ok((await call(env, '/api/mtl/status')).body.usage.usd > 0);
+    const locked = memoryEnv({ MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx', ANTHROPIC_API_KEY: 'test-key' }).env;
+    assert.equal((await call(locked, '/api/mtl/eval', { body: { claude: { system: 's', user: 'u' } } })).status, 403);
   } finally { restore(); }
 });

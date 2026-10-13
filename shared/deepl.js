@@ -1,11 +1,15 @@
 // DeepL engine for machine-translated chapters (used instead of Claude when DEEPL_API_KEY is set).
 //
-// Each source line is translated as its own text, with the few lines before it sent as DeepL's
-// `context` (not translated, not billed). Names and terms come from a DeepL glossary built from the WCT
-// style guide (glossary tables plus the character index's Japanese names), created once per guide
-// version and remembered in KV. DeepL has no notion of who speaks, so a whole-line 「…」 becomes
-// unlabeled speech ([text]); Claude adds the speaker labels afterwards (shared/labels.js) when the
-// server has an Anthropic key, otherwise it's read with the "dialogue without a name" voice.
+// Two ways to send a part (options.mode):
+//   'doc'   the part as one XML document, one <l> element per source line: DeepL translates every line with
+//           the lines around it as context and gives each back in its own element, so the numbered-line
+//           structure and scene breaks carry over. Lines the document loses are redone one by one.
+//   'lines' each line as its own text, with the few lines before it as DeepL's `context`.
+// Names and terms come from a DeepL glossary built from the WCT style guide (glossary tables plus the
+// character index's Japanese names), created once per guide version and remembered in KV. DeepL has no
+// notion of who speaks, so a whole-line 「…」 becomes unlabeled speech ([text]); Claude adds the speaker
+// labels afterwards (shared/labels.js) when the server has an Anthropic key, otherwise it's read with the
+// "dialogue without a name" voice.
 //
 // Free API keys end in ":fx" (500,000 characters a month at no cost); others are DeepL API Pro.
 
@@ -15,6 +19,14 @@ import { speechOf } from './labels.js';
 
 const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
+
+// How parts are sent. `model`: DeepL's model_type (null: DeepL's default); `instructions`: DeepL custom
+// instructions (they need the quality-optimized model); `context`: source lines before the part sent as
+// context. MTL_DEEPL_OPTIONS (JSON) overrides them.
+export const DEEPL_DEFAULTS = { mode: 'lines', model: null, instructions: [], context: 5 };
+export function deeplOptions(env = {}) {
+  try { return { ...DEEPL_DEFAULTS, ...JSON.parse(env.MTL_DEEPL_OPTIONS || '{}') }; } catch { return { ...DEEPL_DEFAULTS }; }
+}
 
 export const deeplBase = (key, env = {}) => (env.DEEPL_BASE_URL || (key.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com')).replace(/\/+$/, '');
 export const isFreeKey = key => key.endsWith(':fx');
@@ -47,22 +59,26 @@ export function glossaryFromGuide(guide = STYLE_GUIDE) {
   }
   return out;
 }
+export const glossaryEntries = () => [...glossaryFromGuide()].map(([jp, en]) => `${jp}\t${en}`).join('\n');
 
 async function sha(s) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
 }
 
+// d: {key, base, kv, opts, fetch?}. `fetch(path, body)` replaces the direct request (the eval CLI goes
+// through the reader's server, which holds the key).
 async function call(d, path, body) {
-  const r = await fetch(`${d.base}${path}`, { method: 'POST', headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const r = d.fetch ? await d.fetch(path, body)
+    : await fetch(`${d.base}${path}`, { method: 'POST', headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   if (r.status === 456) throw Object.assign(new Error('The DeepL character allowance for this month is used up.'), { status: 429, code: 'quota' });
   if (r.status === 403) throw Object.assign(new Error('DeepL refused the API key (check DEEPL_API_KEY).'), { status: 502 });
-  if (!r.ok) throw Object.assign(new Error(`DeepL ${r.status}: ${(await r.text()).slice(0, 200)}`), { status: 502 });
+  if (!r.ok) throw Object.assign(new Error(`DeepL ${r.status}: ${(await r.text()).slice(0, 200)}`), { status: 502, deeplStatus: r.status });
   return r.json();
 }
 
 // The glossary id for the current style guide, created on first use; null if DeepL wouldn't take it.
-async function glossaryId(d) {
-  const entries = [...glossaryFromGuide()].map(([jp, en]) => `${jp}\t${en}`).join('\n');
+export async function glossaryId(d) {
+  const entries = glossaryEntries();
   const key = `mtl:deepl-glossary:${await sha(entries)}`;
   const known = await d.kv?.get(key);
   if (known) return known === 'none' ? null : known;
@@ -75,36 +91,73 @@ async function glossaryId(d) {
 
 // Ruby: keep the base text (an emphasis-dot ruby carries no words).
 const plain = l => l.replace(/《[^》]*》/g, '');
+const escXml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const unescXml = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+// A translated speech line without the quotes DeepL put around it.
+const unquote = t => t.trim().replace(/^["“「『]\s*/, '').replace(/\s*["”」』]$/, '');
+
+const options = (gid, o) => ({
+  source_lang: 'JA', target_lang: 'EN-US', show_billed_characters: true,
+  ...(gid ? { glossary_id: gid } : {}), ...(o.model ? { model_type: o.model } : {}), ...(o.instructions?.length ? { custom_instructions: o.instructions } : {}),
+});
+const billed = (res, texts) => res.translations.reduce((s, t, i) => s + (t.billed_characters ?? texts[i]?.length ?? 0), 0);
 
 // Same shape as translatePart in mtl.js: {k, lines: {n: text}, title, terms, usage, model}.
 export async function deeplPart({ d, src, plan, k }) {
+  const o = { ...DEEPL_DEFAULTS, ...d.opts };
   const { from, to } = plan.parts[k];
   const gid = await glossaryId(d);
   const jobs = [];
   for (let n = from + 1; n <= to; n++) {
     const line = src.lines[n - 1];
-    if (isSeparator(line)) continue;
-    const inner = speechOf(line);   // a whole-line quote is speech: translate what's inside, return [text]
-    jobs.push({ n, text: plain(inner ?? line), speech: inner != null, context: src.lines.slice(Math.max(0, n - 6), n - 1).map(plain).join('\n') });
+    if (!isSeparator(line)) jobs.push({ n, line, speech: speechOf(line) != null });
   }
-  const sub = k === 0 ? src.title.match(/『(.*)』/)?.[1] : null;
-  const out = {};
-  let chars = 0, calls = 0, title = null;
-  // One request per line group that shares a context window, at most 50 texts each.
-  for (let i = 0; i < jobs.length; i += 25) {
-    const group = jobs.slice(i, i + 25);
-    const body = { text: group.map(j => j.text), source_lang: 'JA', target_lang: 'EN-US', context: group[0].context || undefined, ...(gid ? { glossary_id: gid } : {}) };
+  const got = {};
+  let chars = 0, calls = 0, used = null;
+  if (o.mode === 'doc' && jobs.length) {
+    const xml = jobs.map(j => `<l i="${j.n}">${escXml(plain(j.line))}</l>`).join('\n');
+    const context = src.lines.slice(Math.max(0, from - o.context), from).filter(l => !isSeparator(l)).map(plain).join('\n');
+    const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(context ? { context } : {}) };
     const res = await call(d, '/v2/translate', body);
-    calls++; chars += body.text.join('').length;
-    res.translations.forEach((t, x) => { const j = group[x]; const en = t.text.trim().replace(/^["“「]|["”」]$/g, ''); out[j.n] = j.speech ? `[${en}]` : en; });
+    calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
+    for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2]).trim();
   }
-  if (sub) {
-    const res = await call(d, '/v2/translate', { text: [plain(sub)], source_lang: 'JA', target_lang: 'EN-US', ...(gid ? { glossary_id: gid } : {}) });
-    calls++; chars += sub.length; title = res.translations[0]?.text.trim() || null;
+  // 'lines' mode, and any line the document came back without: one text per line, preceding lines as context.
+  const rest = jobs.filter(j => !got[j.n]);
+  for (let i = 0; i < rest.length; i += 25) {
+    const group = rest.slice(i, i + 25);
+    const first = group[0].n;
+    const context = src.lines.slice(Math.max(0, first - 1 - o.context), first - 1).filter(l => !isSeparator(l)).map(plain).join('\n');
+    const body = { text: group.map(j => plain(j.speech ? speechOf(j.line) : j.line)), ...options(gid, o), ...(context ? { context } : {}) };
+    const res = await call(d, '/v2/translate', body);
+    calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
+    res.translations.forEach((t, x) => { got[group[x].n] = t.text.trim(); });
   }
+  const out = {};
+  for (const j of jobs) out[j.n] = j.speech ? `[${unquote(got[j.n])}]` : got[j.n];
   for (let n = from + 1; n <= to; n++) if (isSeparator(src.lines[n - 1])) out[n] = src.lines[n - 1];
+  // The chapter title (part 0): the words inside 『』 in the heading.
+  let title = null;
+  const sub = k === 0 ? src.title.match(/『(.*)』/)?.[1] : null;
+  if (sub) {
+    const body = { text: [plain(sub)], ...options(gid, o) };
+    const res = await call(d, '/v2/translate', body);
+    calls++; chars += billed(res, body.text); title = unquote(res.translations[0]?.text ?? '') || null;
+  }
   const usd = isFreeKey(d.key) ? 0 : +(chars * PRO_USD_PER_CHAR).toFixed(5);
-  return { k, lines: out, title, terms: {}, usage: { input: chars, output: 0, cacheRead: 0, cacheWrite: 0, usd, calls }, model: 'deepl' };
+  return { k, lines: out, title, terms: {}, usage: { input: chars, output: 0, cacheRead: 0, cacheWrite: 0, usd, calls }, model: 'deepl', ...(used ? { modelType: used } : {}) };
 }
 
 export const deeplEstimate = (key, chars) => (isFreeKey(key) ? 0 : chars * PRO_USD_PER_CHAR);
+
+// This month's DeepL character count and allowance.
+export async function deeplUsage(env) {
+  const key = env.DEEPL_API_KEY;
+  if (!key) return null;
+  try {
+    const r = await fetch(`${deeplBase(key, env)}/v2/usage`, { headers: { authorization: `DeepL-Auth-Key ${key}` } });
+    if (!r.ok) return { free: isFreeKey(key), error: `DeepL ${r.status}` };
+    const j = await r.json();
+    return { free: isFreeKey(key), used: j.character_count, limit: j.character_limit };
+  } catch (e) { return { free: isFreeKey(key), error: String(e.message ?? e) }; }
+}
