@@ -29,7 +29,7 @@ import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
-import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId } from './deepl.js';
+import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries } from './deepl.js';
 import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
@@ -614,7 +614,16 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       if (!env.DEEPL_API_KEY) return json({ error: 'The server has no DEEPL_API_KEY.' }, 501);
       const d = { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE };
       // A glossary: the one for the server's style guide, or one made from the entries sent (cached by content).
-      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d, typeof deepl.body?.entries === 'string' ? deepl.body.entries : undefined) });
+      // {check: true} tries to create it without caching and returns DeepL's own answer; list / delete manage them.
+      const auth = { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' };
+      const entries = typeof deepl.body?.entries === 'string' ? deepl.body.entries : undefined;
+      if (deepl.path === '/v2/glossaries' && deepl.body?.check) {
+        const r = await fetch(`${d.base}/v2/glossaries`, { method: 'POST', headers: auth, body: JSON.stringify({ name: 'mtl-check', source_lang: 'ja', target_lang: 'en', entries: entries ?? glossaryEntries(), entries_format: 'tsv' }) });
+        return json({ status: r.status, body: (await r.text()).slice(0, 1000) });
+      }
+      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d, entries) });
+      if (deepl.path === '/v2/glossaries/list') return new Response(await (await fetch(`${d.base}/v2/glossaries`, { headers: auth })).text(), { headers: { 'content-type': 'application/json' } });
+      if (deepl.path === '/v2/glossaries/delete' && /^[\w-]+$/.test(deepl.body?.id ?? '')) return json({ status: (await fetch(`${d.base}/v2/glossaries/${deepl.body.id}`, { method: 'DELETE', headers: auth })).status });
       if (deepl.path === '/v2/usage') return json(await deeplUsage(env));
       if (deepl.path !== '/v2/translate' || JSON.stringify(deepl.body ?? {}).length > 120_000) return json({ error: 'not allowed' }, 400);
       const r = await fetch(`${d.base}/v2/translate`, { method: 'POST', headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, body: JSON.stringify(deepl.body) });

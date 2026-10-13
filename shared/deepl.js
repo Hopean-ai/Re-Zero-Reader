@@ -107,8 +107,11 @@ export async function glossaryId(d, entries = glossaryEntries()) {
   if (known) return known === 'none' ? null : known;
   let id = null;
   try { id = (await call(d, '/v2/glossaries', { name: key.slice(4), source_lang: 'ja', target_lang: 'en', entries, entries_format: 'tsv' })).glossary_id ?? null; }
-  catch (e) { if (e.code === 'quota' || /refused the API key/.test(e.message)) throw e; }
-  await d.kv?.put(key, id ?? 'none', id ? {} : { expirationTtl: 24 * 3600 });
+  catch (e) {
+    if (e.code === 'quota' || /refused the API key/.test(e.message)) throw e;
+    await d.kv?.put('mtl:deepl-glossary-error', String(e.message).slice(0, 300), { expirationTtl: 7 * 24 * 3600 });
+  }
+  await d.kv?.put(key, id ?? 'none', id ? {} : { expirationTtl: 3600 });
   return id;
 }
 
@@ -207,6 +210,7 @@ export async function deeplUsage(env) {
     const r = await fetch(`${deeplBase(key, env)}/v2/usage`, { headers: { authorization: `DeepL-Auth-Key ${key}` } });
     if (!r.ok) return { free: isFreeKey(key), error: `DeepL ${r.status}` };
     const j = await r.json();
-    return { free: isFreeKey(key), used: j.character_count, limit: j.character_limit };
+    const glossaryError = await env.CACHE?.get('mtl:deepl-glossary-error');
+    return { free: isFreeKey(key), used: j.character_count, limit: j.character_limit, ...(glossaryError ? { glossaryError } : {}) };
   } catch (e) { return { free: isFreeKey(key), error: String(e.message ?? e) }; }
 }
