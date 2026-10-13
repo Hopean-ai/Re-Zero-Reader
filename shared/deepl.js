@@ -21,7 +21,7 @@ const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
 
 // Bump when a change alters what deeplPart returns for the same input (the eval cache is keyed on it).
-export const ENGINE_VERSION = 'd5';
+export const ENGINE_VERSION = 'd6';
 // Custom instructions for the quality-optimized model (DeepL allows ten, 300 characters each). Honorifics
 // are left to the glossary: an instruction to keep them made DeepL add suffixes the Japanese doesn't have.
 export const DEEPL_INSTRUCTIONS = [
@@ -158,16 +158,21 @@ const unquote = t => t.trim().replace(/^["“「『]\s*/, '').replace(/\s*["”�
 // A speech line as DeepL returns it, down to the words: with a speaker tag DeepL writes the line script-style
 // (<sp>Mimi</sp>: “…”), so the tag, the colon after it and the quotes all go.
 export const speechText = t => unquote(t.replace(/<sp>[\s\S]*?<\/sp>/g, '').replace(/^\s*[:：]\s*/, ''));
-// Speech lines stored before that was handled look like "[: “words…]": the colon, and an opening quote whose
-// closing one was taken off. Assembly puts them right.
+// Speech lines stored while DeepL got speaker tags: "[: “words…]" (the colon, and an opening quote whose
+// closing one was taken off) or "[said, “words…]" (a narration frame DeepL wrote around the speech; the
+// Japanese line is the speech alone). Assembly puts them right.
 export function repairSpeech(line) {
-  const m = typeof line === 'string' && line.match(/^\[\s*[:：]\s*([\s\S]*)\]$/);
+  const m = typeof line === 'string' && line.match(/^\[([\s\S]*)\]$/);
   if (!m) return line;
-  let t = m[1];
+  const colon = /^\s*[:：]\s*/.test(m[1]);
+  let t = m[1].replace(/^\s*[:：]\s*/, '');
   const opens = (t.match(/[“「『]/g) ?? []).length, closes = (t.match(/[”」』]/g) ?? []).length;
-  if (/^[“「『]/.test(t) && opens > closes) t = t.slice(1).trimStart();
-  else if (/^["“「『]/.test(t) && /["”」』]$/.test(t)) t = unquote(t);
-  return `[${t}]`;
+  if (opens > closes && /^[“「『]/.test(t)) t = t.slice(1).trimStart();
+  else if (opens > closes) {
+    const f = t.match(/^([^“”"「」『』]{1,80}?)[,:：]\s*[“「『]([^“”「」『』]*)$/);
+    if (f && f[1].trim().split(/\s+/).length <= 12) t = f[2].trim();
+  } else if (colon && /^["“「『]/.test(t) && /["”」』]$/.test(t)) t = unquote(t);
+  return t === m[1] ? line : `[${t}]`;
 }
 
 // WCT punctuation (style guide, Formatting): ―― for em dashes, with a space after it between words and none
@@ -224,12 +229,11 @@ export async function deeplPart({ d, src, plan, k }) {
   }
   let chars = 0, calls = 0, used = null;
   if (o.mode === 'doc' && jobs.some(j => !got[j.n])) {
-    // With d.speakers (Claude's labels, read before translating), a speech line carries its speaker in a tag
-    // DeepL keeps as it is: context for who says it, removed again afterwards.
-    const who = n => { const s = d.speakers?.[n]; return s && s !== '-' && s !== '???' ? `<sp>${escXml(s)}</sp>` : ''; };
-    const xml = jobs.filter(j => !got[j.n]).map(j => `<l i="${j.n}">${j.speech ? who(j.n) : ''}${escXml(plain(j.line))}</l>`).join('\n');
+    // No speaker tags here: with one in front of a speech line DeepL wrote it script-style ("Mimi: “…”") or
+    // as narration ("Mimi said, “…”", once adding an action from the lines around it).
+    const xml = jobs.filter(j => !got[j.n]).map(j => `<l i="${j.n}">${escXml(plain(j.line))}</l>`).join('\n');
     const context = src.lines.slice(Math.max(0, from - o.context), from).filter(l => !isSeparator(l)).map(plain).join('\n');
-    const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(d.speakers ? { ignore_tags: ['sp'] } : {}), ...(context ? { context } : {}) };
+    const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(context ? { context } : {}) };
     const res = await translate(body);
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
     for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2]).trim();

@@ -369,14 +369,16 @@ test('DeepL engine: document and line modes, speech as [text], glossary, title, 
     assert.equal(doc.model_type, 'quality_optimized');
     assert.deepEqual(doc.custom_instructions, DEEPL_INSTRUCTIONS);
     assert.equal(doc.glossary_id, 'g-1');
-    // With Claude's reading: who says each line (kept out of the translation) and the pronouns.
+    // With Claude's reading: each character's pronouns and name spelling, as instructions; no speaker tags in
+    // the text (DeepL turned tagged lines into "Name: “…”" or "Name said, “…”").
     part = await translatePart({ client: { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: store, opts: DEEPL_DEFAULTS } }, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {},
-      hints: { speakers: { 2: 'Emilia' }, pronouns: { Emilia: 'she' } } });
+      hints: { cast: [{ name: 'Emilia', jp: 'エミリア', pronoun: 'she' }] } });
     assert.deepEqual(part.lines, want);
     const hinted = log.at(-2).body;
-    assert.match(hinted.text[0], /<l i="2"><sp>Emilia<\/sp>「本当に？」<\/l>/);
-    assert.deepEqual(hinted.ignore_tags, ['sp']);
-    assert.match(hinted.custom_instructions.at(-1), /Emilia she\/her/);
+    assert.doesNotMatch(hinted.text[0], /<sp>/);
+    assert.equal(hinted.ignore_tags, undefined);
+    assert.ok(hinted.custom_instructions.some(x => /Emilia she\/her/.test(x)));
+    assert.ok(hinted.custom_instructions.some(x => /エミリア → Emilia/.test(x)));
     // Line mode: one text per line, the lines before as context.
     part = await translatePart({ client: { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: store, opts: { mode: 'lines', model: null, instructions: [] } } }, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
     assert.deepEqual(part.lines, want);
@@ -486,8 +488,8 @@ const asked = log => log.filter(x => x.url.startsWith('https://claude.test/'));
 
 const deeplDocs = log => log.filter(x => x.url.endsWith('/v2/translate') && x.body.tag_handling === 'xml');
 
-test('API, DeepL + Anthropic key: Claude reads the chapter first; DeepL gets who speaks and the pronouns', async () => {
-  const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia: she\n</pronouns>' }));
+test('API, DeepL + Anthropic key: Claude reads the chapter first; DeepL gets the pronouns and name spellings', async () => {
+  const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' }));
   try {
     const { env, kv, r2 } = memoryEnv(LABEL_ENV);
     const toc = kv.get('toc:v4:p3');
@@ -504,8 +506,9 @@ test('API, DeepL + Anthropic key: Claude reads the chapter first; DeepL gets who
     assert.equal(r.body.status, 'done');
     assert.equal(r.body.labels.status, 'done');
     const doc = deeplDocs(log)[0].body;
-    assert.match(doc.text[0], /<l i="2"><sp>Emilia<\/sp>「本当に？」<\/l>/);
+    assert.match(doc.text[0], /<l i="2">「本当に？」<\/l>/);
     assert.ok(doc.custom_instructions.some(x => /Emilia she\/her/.test(x)));
+    assert.ok(doc.custom_instructions.some(x => /エミリア → Emilia/.test(x)));
     kv.set('toc:v4:p3', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
     const said = r.body.segments.find(x => x.type === 'dialogue');
@@ -679,6 +682,11 @@ test('speech lines: DeepL\'s script-style "<sp>Name</sp>: “…”" comes down 
   assert.equal(repairSpeech('[: “He said “go” and left.]'), '[He said “go” and left.]');
   assert.equal(repairSpeech('[Fine.]'), '[Fine.]');
   assert.equal(repairSpeech('Mimi: [Fine.]'), 'Mimi: [Fine.]');
+  // A narration frame DeepL wrote around a tagged speech line: only the words inside the quote are speech.
+  assert.equal(repairSpeech('[said, “I will――]'), '[I will――]');
+  assert.equal(repairSpeech('[looked up and replied, “Yes, of course.]'), '[Yes, of course.]');
+  assert.equal(repairSpeech('[Mira: “Was it you?]'), '[Was it you?]');
+  assert.equal(repairSpeech('[Well, “that is it”, he thought.]'), '[Well, “that is it”, he thought.]');   // quotes that pair up stay
 });
 
 test('API: reassemble rebuilds a finished chapter from its stored parts, without DeepL or Claude', async () => {

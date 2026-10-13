@@ -287,11 +287,11 @@ function addUp(calls) {
 // that still has gaps throws instead of being saved, so nothing is ever dropped silently.
 export async function translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail, hints = {} }) {
   if (client.deepl) {
-    // Claude's reading of the chapter, when there is one: who says each line, and each character's pronouns.
+    // Claude's reading of the chapter, when there is one: each character's pronouns and name spelling.
     const o = { ...DEEPL_DEFAULTS, ...client.deepl.opts };
     const cast = hints.cast ?? hints.pronouns;
     const pronouns = o.model && cast ? pronounInstructions(cast, 10 - (o.instructions?.length ?? 0)) : [];
-    return deeplPart({ d: { ...client.deepl, opts: { ...o, instructions: [...(o.instructions ?? []), ...pronouns] }, ...(hints.speakers ? { speakers: hints.speakers } : {}) }, src, plan, k });
+    return deeplPart({ d: { ...client.deepl, opts: { ...o, instructions: [...(o.instructions ?? []), ...pronouns] } }, src, plan, k });
   }
   const calls = [];
   // Every error carries the usage of the calls made so far (a decline on the repair request included).
@@ -763,7 +763,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
             prevChapterTail = (prev.segments ?? []).filter(s => s.type !== 'break').slice(-30).map(s => s.type === 'dialogue' ? `${s.speaker ?? '(unnamed)'}: [${s.text}]` : s.text);
           } catch { /* previous chapter not available (e.g. not translated yet): no context */ }
         }
-        const hints = labeled?.status === 'done' ? { speakers: labeled.labels, cast: labeled.cast, pronouns: labeled.pronouns } : {};
+        const hints = labeled?.status === 'done' ? { cast: labeled.cast, pronouns: labeled.pronouns } : {};
         let part;
         try {
           part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail, hints });

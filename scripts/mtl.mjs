@@ -174,7 +174,7 @@ async function judgeChapter(dir, src, parts, chapter, refSegs, res) {
   return { lines: v.length, items: items.length, major, minor, majorRate: +(major / Math.max(1, v.length)).toFixed(3), minorRate: +(minor / Math.max(1, v.length)).toFixed(3), tags, usd: got.usage?.usd ?? 0, scores };
 }
 
-async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, pronouns: withPronouns = false, speakers: withSpeakers = false, labelEffort = null, judge = false, quiet = false } = {}) {
+async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, pronouns: withPronouns = false, labelEffort = null, judge = false, quiet = false } = {}) {
   const dir = path.join(root, '.routine', 'mtl-eval', `a${arc}-c${num}`);
   await fs.mkdir(dir, { recursive: true });
   const { entry, ref } = await reference(arc, num);
@@ -183,7 +183,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   // Claude's reading of the Japanese (labels and pronouns) comes first, so the pronouns can go to DeepL.
   let lab = null;
   const want = speechLines(src);
-  if (withLabels || withPronouns || withSpeakers) {
+  if (withLabels || withPronouns) {
     const user = labelPrompt({ arc, src, want, known: [] });
     lab = await cached(path.join(dir, `labels-${hash(LABEL_SYSTEM + user + (labelEffort ?? ''))}.json`), async () => {
       const r = await api('POST', '/mtl/eval', { claude: { system: LABEL_SYSTEM, user, ...(labelEffort ? { effort: labelEffort } : {}) } });
@@ -198,11 +198,10 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   if (!st.ok) fail(st.body.error);
   const plan = { parts: planParts(src.lines, settings({}).partChars) };
   const upto = partsWanted ? Math.min(+partsWanted, plan.parts.length) : plan.parts.length;
-  const speakers = withSpeakers && lab && !lab.declined ? parseLabels(lab.text, want) : null;
-  const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o, ...(speakers ? { speakers } : {}) };
+  const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o };
   // Cached per variant, engine version and glossary.
   const engine = ENGINE_VERSION + glossaryEntries();
-  const tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o) + engine + (speakers ? JSON.stringify(speakers) : ''))}`;
+  const tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o) + engine)}`;
   const parts = [];
   for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `deepl-${tag}-p${k}.json`), () => deeplPart({ d, src, plan, k })));
   let labeled = null;
@@ -311,8 +310,8 @@ if (cmd === 'status') {
   }
 
 } else if (cmd === 'eval-set' || (cmd === 'eval' && !args.includes('--claude'))) {
-  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), speakers = has(args, '--speakers'), labelEffort = flag(args, '--label-effort'), chapters = flag(args, '--chapters');
-  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, speakers, labelEffort };
+  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), labelEffort = flag(args, '--label-effort'), chapters = flag(args, '--chapters');
+  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, labelEffort };
   if (cmd === 'eval') { const arc = +args[0], num = +args[1]; if (!arc || !num) fail('usage: eval <arc> <chapter> [flags]'); await serverEval(arc, num, o); process.exit(0); }
   const rows = [];
   // --chapters 4:10,6:40 runs those instead of the evaluation set (e.g. chapters kept out of the tuning).
