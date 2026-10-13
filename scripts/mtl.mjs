@@ -10,6 +10,8 @@
 //   translate <id…> --restart         translate those chapters again (like Translate again in the reader)
 //   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
 //   reassemble <id…>                  rebuild finished chapters from their stored parts (after a fix to assembly)
+//   sources [<id…>]                   hand the server the Japanese text of machine-translation chapters (all by
+//                                     default; syosetu turns the server away, this machine can still reach it)
 //
 // Checking the translator against a chapter a translator has already done, through the deployed server
 // (its DEEPL_API_KEY and ANTHROPIC_API_KEY, via POST /api/mtl/eval; results cached in .routine/mtl-eval/):
@@ -255,6 +257,19 @@ if (cmd === 'status') {
   for (const c of mtl) {
     const r = rows.get(c.id);
     console.log(`  ${c.id.padEnd(30)} ${(r?.status ?? 'new').padEnd(8)} ${r?.parts ? `${r.done}/${r.parts}`.padEnd(6) : ''.padEnd(6)} ${r?.cost ? `$${r.cost.toFixed(2)}`.padEnd(7) : ''.padEnd(7)} ${c.title}${r?.error ? `  (${r.error})` : ''}`);
+  }
+
+} else if (cmd === 'sources') {
+  const toc = await publicJson('/toc');
+  const ids = args.length ? args : toc.chapters.filter(c => c.kind === 'mtl').map(c => c.id);
+  for (const id of ids) {
+    const c = toc.chapters.find(x => x.id === id && x.kind === 'mtl') ?? fail(`${id} is not a machine-translation chapter`);
+    try {
+      const jp = parseEpisode(await getText(c.url));
+      const up = await api('POST', '/mtl/source', { id, title: jp.title, lines: jp.lines });
+      console.log(`${id}: ${up.ok ? 'stored' : up.body.error ?? `HTTP ${up.status}`}`);
+    } catch (e) { console.log(`${id}: ${e.message}`); }
+    await new Promise(res => setTimeout(res, 1000));                       // one page a second
   }
 
 } else if (cmd === 'reassemble') {

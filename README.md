@@ -151,10 +151,11 @@ opened. Without a DeepL key the Claude engine described above is used (`MTL_ENGI
 
 **Claude's reading of the chapter** (`shared/labels.js`). When the server also has `ANTHROPIC_API_KEY`, a DeepL
 chapter starts with one Claude request (high effort) that reads the Japanese and answers with line numbers, speaker
-names, and each character's pronouns and Japanese name, never the book's text. DeepL then gets that as context: each
-speech line carries its speaker in a tag DeepL keeps out of the translation, and the pronouns and name spellings go
-in as custom instructions ("Reala she/her", "リアラ → Reala"), since Japanese usually leaves gender unsaid and DeepL
-otherwise spells an unfamiliar name two ways in one chapter. The names go on the finished lines (`Name: [text]`). Claude reads the Japanese rather than DeepL's
+names, and each character's pronouns and Japanese name, never the book's text. DeepL then gets the pronouns and
+name spellings as custom instructions ("Reala she/her", "リアラ → Reala"), since Japanese usually leaves gender unsaid
+and DeepL otherwise spells an unfamiliar name two ways in one chapter. (Telling DeepL who says each line, with a tag
+in front of it, made it write speech script-style, "Mimi: “…”", or as narration, "Mimi said, “…”", so it isn't
+done; assembly repairs lines stored in those forms.) The names go on the finished lines (`Name: [text]`). Claude reads the Japanese rather than DeepL's
 English because who is talking shows in first-person pronouns, sentence endings and forms of address, which the style
 guide's character index records and English flattens. Labels follow the guide's speaker-tag conventions: the name
 the chapter's narration uses (codenames included), `???` for a voice the narration hasn't shown yet, the narration's
@@ -177,18 +178,19 @@ of eight chapters WCT translated (Arc 3 ch. 13, Arc 4 ch. 5, Arc 7 ch. 48, Arc 8
 | line by line, 680-entry glossary (first version) | 8.6% | 24.5% | 68.7 |
 | document context, quality-optimized model, instructions, new glossary | 5.6% | 18.1% | 68.7 |
 | + pronouns from Claude's reading | 5.1% | 18.8% | 68.6 |
-| + who says each line | 4.4–4.8% | 16.6–16.8% | 68.3 |
+| + who says each line (dropped: it changed DeepL's formatting) | 4.4–4.8% | 16.6–16.8% | 68.3 |
 
 Speaker labels on the same lines went from 76% exact agreement with WCT to 88% (high effort, rules following the
 guide's speaker-tag conventions, the worked example).
 
-The finished setup was then checked on five full chapters kept out of the tuning (Arc 4 ch. 10, Arc 5 ch. 30, Arc 6
-ch. 40, Arc 10 ch. 20 and 22; 1,520 lines, 67,000 DeepL characters): **3.1% major errors** (mostly an action given
-to the wrong person), 10.3% minor, chrF 74.3, and 99.4% of WCT's text matched (nothing left out). Speaker labels
-matched WCT's exactly on **88.9%** of 579 speech lines and named a different character on **1.7%**; the rest are
-convention differences: when a newcomer stops being `???` or a description (5.9%), and other words for an unnamed
-person (3.4%). A minor character the style guide doesn't list can be romanized differently from WCT (Liara for
-Reala), consistently within the chapter.
+Then on full chapters kept out of the tuning. With the who-says-each-line tags, five chapters (Arc 4 ch. 10, Arc 5
+ch. 30, Arc 6 ch. 40, Arc 10 ch. 20 and 22; 1,520 lines) had 3.1% major errors and labels 88.9% exactly WCT's, 1.7%
+naming a different character. The setup as it runs now (no tags), on three of them (Arc 4 ch. 10, Arc 6 ch. 40,
+Arc 10 ch. 22; 881 lines): **3.2% major errors** (mostly an action given to the wrong person), 7.3% minor, chrF
+73.7, 99.2% of WCT's text matched (nothing left out), and no malformed speech lines; speaker labels **92.1%**
+exactly WCT's over 329 speech lines, **2.1%** naming a different character, the rest convention differences (when a
+newcomer stops being `???` or a description, other words for an unnamed person). A minor character the style guide
+doesn't list can be romanized differently from WCT (Liara for Reala), consistently within the chapter.
 
 Setup (DeepL): `npx wrangler pages secret put DEEPL_API_KEY` and deploy; with `ANTHROPIC_API_KEY` set as well,
 Claude adds the speaker labels. Setup (Claude): `npx wrangler pages secret put ANTHROPIC_API_KEY` and deploy (the
@@ -208,8 +210,10 @@ node scripts/mtl.mjs status                 # untranslated chapters, their state
 node scripts/mtl.mjs translate --ahead 3    # translate the next 3 after the reading position, on the server
 node scripts/mtl.mjs translate --all        # everything (asks first)
 node scripts/mtl.mjs relabel mtl--a3-c55    # DeepL chapter left without speaker labels: ask Claude again
-node scripts/mtl.mjs eval 10 24 --parts 1 --labels --pronouns --speakers --judge   # DeepL + Claude's reading on a chapter WCT did
-node scripts/mtl.mjs eval-set --parts 1 --labels --pronouns --speakers --judge      # the same over the evaluation set
+node scripts/mtl.mjs sources                # hand the server every MTL chapter's Japanese (syosetu blocks the server)
+node scripts/mtl.mjs reassemble mtl--a3-c55 # rebuild a finished chapter from its stored parts after a fix
+node scripts/mtl.mjs eval 10 24 --parts 1 --labels --pronouns --label-effort high --judge   # DeepL + Claude's reading on a chapter WCT did
+node scripts/mtl.mjs eval-set --labels --pronouns --label-effort high --judge             # the same over the evaluation set
 ANTHROPIC_API_KEY=… node scripts/mtl.mjs eval 10 26 --claude [--parts 2]           # the Claude engine, locally
 node scripts/mtl-test.mjs                   # offline tests (no network, no API key)
 ```

@@ -19,7 +19,8 @@ D1 (`sync` table: synced settings), R2 (generated audio), Google Cloud TTS. See 
   replies with line numbers, speaker names and pronouns only; needs `ANTHROPIC_API_KEY`), then DeepL translates with that
   as context; else Claude (`ANTHROPIC_API_KEY`). No fallback model and no retry after a Claude decline. DeepL API Free
   allows one glossary per account. Locked behind cloud voice access (same `OWNER_NS` check as audio).
-  CLI `node scripts/mtl.mjs` (status / translate / relabel / eval / eval-set against WCT through the server's keys);
+  CLI `node scripts/mtl.mjs` (status / translate / relabel / reassemble / sources / eval / eval-set against WCT through
+  the server's keys). syosetu blocks the server: `sources` hands it the Japanese from here;
   offline tests `node scripts/mtl-test.mjs`. Eval output and `.r2/` hold chapter text: never commit them.
 - Voices: WaveNet by default (cheapest); avoid `en-US-Wavenet-B` (no Neural2 twin). Chirp 3: HD voices have no pitch.
 - Local dev: `node dev/server.mjs` (port 8787). Scratch files go in `.routine/` (gitignored).
