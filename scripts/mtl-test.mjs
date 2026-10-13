@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
 import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter } from '../shared/mtl.js';
 import { speechLines, parseLabels, applyLabels, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM } from '../shared/labels.js';
+import { deeplPart, polish, wordless } from '../shared/deepl.js';
 import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
@@ -561,4 +562,48 @@ test('API: the eval relay uses the server keys, only for the owner, and counts C
     const locked = memoryEnv({ MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx', ANTHROPIC_API_KEY: 'test-key' }).env;
     assert.equal((await call(locked, '/api/mtl/eval', { body: { claude: { system: 's', user: 'u' } } })).status, 403);
   } finally { restore(); }
+});
+
+test('DeepL glossaries: room is made under the account limit, a vanished one is made again, 456 on translate is the allowance', async () => {
+  const real = globalThis.fetch;
+  let glossaries = [{ glossary_id: 'old-1', name: 'deepl-glossary:0000000000000000' }, { glossary_id: 'mine', name: 'personal list' }], next = 1, allowanceLeft = true;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url), method = init.method ?? 'GET';
+    if (u.endsWith('/v2/glossaries') && method === 'GET') return new Response(JSON.stringify({ glossaries }));
+    if (u.endsWith('/v2/glossaries') && method === 'POST') {
+      if (glossaries.length >= 2) return new Response('{"message":"Too many glossaries"}', { status: 456 });
+      const g = { glossary_id: `g-${next++}`, name: JSON.parse(init.body).name };
+      glossaries.push(g);
+      return new Response(JSON.stringify(g));
+    }
+    const del = u.match(/\/v2\/glossaries\/([\w-]+)$/);
+    if (del && method === 'DELETE') { glossaries = glossaries.filter(g => g.glossary_id !== del[1]); return new Response(null, { status: 204 }); }
+    const body = JSON.parse(init.body);
+    if (!allowanceLeft) return new Response('{"message":"Quota exceeded"}', { status: 456 });
+    if (body.glossary_id && !glossaries.some(g => g.glossary_id === body.glossary_id)) return new Response('{"message":"Glossary not found"}', { status: 404 });
+    return new Response(JSON.stringify({ translations: body.text.map(t => ({ text: `EN(${t})` })) }));
+  };
+  try {
+    const kv = new Map(), d = { key: 'k:fx', base: 'https://api-free.deepl.com', kv: { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v), delete: async k => kv.delete(k) } };
+    const src = { title: '第十章１　『朝』', lines: ['今日は晴れだった。', '「本当に？」', '「――っ」'] }, plan = { parts: [{ from: 0, to: 3 }] };
+    let part = await deeplPart({ d, src, plan, k: 0 });
+    assert.equal(part.glossary, true);
+    assert.deepEqual(glossaries.map(g => g.glossary_id), ['mine', 'g-1']);          // the app's old glossary made room; the owner's own stays
+    assert.equal(part.lines[3], '[――Hk.]');                                         // wordless speech, no DeepL
+    glossaries = glossaries.filter(g => g.glossary_id === 'mine');                   // deleted elsewhere (the eval made its own)
+    part = await deeplPart({ d, src, plan, k: 0 });
+    assert.equal(part.glossary, true);
+    assert.deepEqual(glossaries.map(g => g.glossary_id), ['mine', 'g-2']);
+    assert.equal(part.lines[1], 'EN(今日は晴れだった。)');
+    allowanceLeft = false;
+    await assert.rejects(deeplPart({ d, src, plan, k: 0 }), e => e.code === 'quota' && e.status === 429);
+  } finally { globalThis.fetch = real; }
+});
+
+test('WCT punctuation and wordless speech', () => {
+  assert.equal(polish('Wait—don’t do that...'), 'Wait―― don’t do that…');
+  assert.equal(polish('Blah blah ― blah'), 'Blah blah―― blah');
+  assert.equal(polish('Stuff. ――Stuff'), 'Stuff. ――Stuff');
+  assert.equal(polish('Really！？ It said 『Mock』'), 'Really!? It said “Mock”');
+  assert.deepEqual(['――――', '――っ', '――っ！', '……', '本当に'].map(wordless), ['――――', '――Hk.', '――Hk!', '…', null]);
 });

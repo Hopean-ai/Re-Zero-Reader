@@ -621,7 +621,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         const r = await fetch(`${d.base}/v2/glossaries`, { method: 'POST', headers: auth, body: JSON.stringify({ name: 'mtl-check', source_lang: 'ja', target_lang: 'en', entries: entries ?? glossaryEntries(), entries_format: 'tsv' }) });
         return json({ status: r.status, body: (await r.text()).slice(0, 1000) });
       }
-      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d, entries) });
+      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d, entries, { fresh: !!deepl.body?.fresh }) });
       if (deepl.path === '/v2/glossaries/list') return new Response(await (await fetch(`${d.base}/v2/glossaries`, { headers: auth })).text(), { headers: { 'content-type': 'application/json' } });
       if (deepl.path === '/v2/glossaries/delete' && /^[\w-]+$/.test(deepl.body?.id ?? '')) return json({ status: (await fetch(`${d.base}/v2/glossaries/${deepl.body.id}`, { method: 'DELETE', headers: auth })).status });
       if (deepl.path === '/v2/usage') return json(await deeplUsage(env));

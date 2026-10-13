@@ -90,29 +90,48 @@ async function sha(s) {
 
 // d: {key, base, kv, opts, fetch?}. `fetch(path, body)` replaces the direct request (the eval CLI goes
 // through the reader's server, which holds the key).
-async function call(d, path, body) {
+async function call(d, path, body, method = 'POST') {
   const r = d.fetch ? await d.fetch(path, body)
-    : await fetch(`${d.base}${path}`, { method: 'POST', headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    : await fetch(`${d.base}${path}`, { method, headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
+  // 456 is the monthly allowance, except from the glossary endpoint: there it means the account's glossary
+  // limit (one on DeepL API Free).
+  if (r.status === 456 && path.startsWith('/v2/glossaries')) throw Object.assign(new Error('DeepL allows no more glossaries on this account.'), { status: 502, code: 'glossaries' });
   if (r.status === 456) throw Object.assign(new Error('The DeepL character allowance for this month is used up.'), { status: 429, code: 'quota' });
   if (r.status === 403) throw Object.assign(new Error('DeepL refused the API key (check DEEPL_API_KEY).'), { status: 502 });
-  if (!r.ok) throw Object.assign(new Error(`DeepL ${r.status}: ${(await r.text()).slice(0, 200)}`), { status: 502, deeplStatus: r.status });
-  return r.json();
+  if (!r.ok) {
+    const text = await r.text();
+    throw Object.assign(new Error(`DeepL ${r.status}: ${text.slice(0, 200)}`), { status: 502, deeplStatus: r.status, ...(r.status === 404 && /glossary/i.test(text) ? { code: 'glossary-gone' } : {}) });
+  }
+  return method === 'DELETE' ? null : r.json();
 }
 
 // The glossary id for the current style guide (or the given TSV entries), created on first use; null if
-// DeepL wouldn't take it.
-export async function glossaryId(d, entries = glossaryEntries()) {
+// DeepL wouldn't take it. When the account is at its glossary limit, this app's older glossaries (named
+// deepl-glossary:…) are deleted first. `fresh`: don't trust the remembered id (DeepL said it's gone).
+export async function glossaryId(d, entries = glossaryEntries(), { fresh = false } = {}) {
   const key = `mtl:deepl-glossary:${await sha(entries)}`;
-  const known = await d.kv?.get(key);
+  const known = fresh ? null : await d.kv?.get(key);
   if (known) return known === 'none' ? null : known;
+  const body = { name: key.slice(4), source_lang: 'ja', target_lang: 'en', entries, entries_format: 'tsv', ...(fresh ? { fresh } : {}) };
   let id = null;
-  try { id = (await call(d, '/v2/glossaries', { name: key.slice(4), source_lang: 'ja', target_lang: 'en', entries, entries_format: 'tsv' })).glossary_id ?? null; }
-  catch (e) {
-    if (e.code === 'quota' || /refused the API key/.test(e.message)) throw e;
-    await d.kv?.put('mtl:deepl-glossary-error', String(e.message).slice(0, 300), { expirationTtl: 7 * 24 * 3600 });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { id = (await call(d, '/v2/glossaries', body)).glossary_id ?? null; break; }
+    catch (e) {
+      if (e.code === 'glossaries' && attempt === 0 && !d.fetch) { await pruneGlossaries(d, body.name); continue; }
+      if (e.code === 'quota' || /refused the API key/.test(e.message)) throw e;
+      await d.kv?.put('mtl:deepl-glossary-error', String(e.message).slice(0, 300), { expirationTtl: 7 * 24 * 3600 });
+      break;
+    }
   }
+  if (id && !d.fetch) await d.kv?.delete?.('mtl:deepl-glossary-error');
   await d.kv?.put(key, id ?? 'none', id ? {} : { expirationTtl: 3600 });
   return id;
+}
+
+// Deletes this app's glossaries other than `keep` (by name), to make room under the account's limit.
+async function pruneGlossaries(d, keep) {
+  const { glossaries = [] } = await call(d, '/v2/glossaries', null, 'GET');
+  for (const g of glossaries) if (/^(deepl-glossary:|mtl-check)/.test(g.name) && g.name !== keep) await call(d, `/v2/glossaries/${g.glossary_id}`, null, 'DELETE');
 }
 
 // Ruby: keep the base text (an emphasis-dot ruby carries no words).
@@ -155,7 +174,16 @@ const billed = (res, texts) => res.translations.reduce((s, t, i) => s + (t.bille
 export async function deeplPart({ d, src, plan, k }) {
   const o = { ...DEEPL_DEFAULTS, ...d.opts };
   const { from, to } = plan.parts[k];
-  const gid = await glossaryId(d);
+  let gid = await glossaryId(d);
+  // A glossary DeepL no longer has (deleted to make room for another): make it again and retry once.
+  const translate = async body => {
+    try { return await call(d, '/v2/translate', body); }
+    catch (e) {
+      if (e.code !== 'glossary-gone' || !body.glossary_id) throw e;
+      gid = await glossaryId(d, undefined, { fresh: true });
+      return call(d, '/v2/translate', { ...body, ...(gid ? { glossary_id: gid } : { glossary_id: undefined }) });
+    }
+  };
   const jobs = [];
   const got = {};
   for (let n = from + 1; n <= to; n++) {
@@ -170,7 +198,7 @@ export async function deeplPart({ d, src, plan, k }) {
     const xml = jobs.filter(j => !got[j.n]).map(j => `<l i="${j.n}">${escXml(plain(j.line))}</l>`).join('\n');
     const context = src.lines.slice(Math.max(0, from - o.context), from).filter(l => !isSeparator(l)).map(plain).join('\n');
     const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(context ? { context } : {}) };
-    const res = await call(d, '/v2/translate', body);
+    const res = await translate(body);
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
     for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2]).trim();
   }
@@ -181,7 +209,7 @@ export async function deeplPart({ d, src, plan, k }) {
     const first = group[0].n;
     const context = src.lines.slice(Math.max(0, first - 1 - o.context), first - 1).filter(l => !isSeparator(l)).map(plain).join('\n');
     const body = { text: group.map(j => plain(j.speech ? speechOf(j.line) : j.line)), ...options(gid, o), ...(context ? { context } : {}) };
-    const res = await call(d, '/v2/translate', body);
+    const res = await translate(body);
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
     res.translations.forEach((t, x) => { got[group[x].n] = t.text.trim(); });
   }
@@ -193,7 +221,7 @@ export async function deeplPart({ d, src, plan, k }) {
   const sub = k === 0 ? src.title.match(/『(.*)』/)?.[1] : null;
   if (sub) {
     const body = { text: [plain(sub)], ...options(gid, o) };
-    const res = await call(d, '/v2/translate', body);
+    const res = await translate(body);
     calls++; chars += billed(res, body.text); title = polish(unquote(res.translations[0]?.text ?? '')) || null;
   }
   const usd = isFreeKey(d.key) ? 0 : +(chars * PRO_USD_PER_CHAR).toFixed(5);
