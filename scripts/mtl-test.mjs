@@ -286,5 +286,9 @@ test('comparison: alignment, speaker agreement, chrF', () => {
   assert.deepEqual(res.metrics.speakerConfusion, ['Emilia → Rem ×1']);
   assert.equal(res.review.refWithoutMatch.length, 1);
   assert.ok(align([{ text: 'alpha beta gamma delta' }], [{ text: 'alpha beta' }, { text: 'gamma delta' }])[0].b.length === 2);
+  // Adjacent leftovers on both sides pair up as a paraphrase (same speaker counted, no false omission).
+  const para = compare([ref[0], { type: 'dialogue', speaker: 'Emilia', text: 'Wake up already, we have nearly reached the entrance.' }, ref[2]], ref.slice(0, 3));
+  assert.equal(para.metrics.coverage, 1);
+  assert.equal(para.metrics.speakerAgreement.comparedLines, 2);
   assert.ok(chrF('completely different words here', 'the morning sun rose') < 40);
 });

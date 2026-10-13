@@ -54,7 +54,19 @@ export function align(A, B, { threshold = 0.18 } = {}) {
     else if (mv === 4) { pairs.push({ a: [i - 1], b: [], sim: 0 }); i--; }
     else { pairs.push({ a: [], b: [j - 1], sim: 0 }); j--; }
   }
-  return pairs.reverse();
+  pairs.reverse();
+  // A paragraph left over on each side, next to each other, is almost always the same paragraph worded
+  // differently (too few shared words to match): pair them as a paraphrase when their lengths are alike.
+  for (let k = 0; k + 1 < pairs.length; k++) {
+    const x = pairs[k], y = pairs[k + 1];
+    const one = !x.a.length && x.b.length === 1 && y.a.length === 1 && !y.b.length ? { a: y.a, b: x.b }
+      : x.a.length === 1 && !x.b.length && !y.a.length && y.b.length === 1 ? { a: x.a, b: y.b } : null;
+    if (!one) continue;
+    const r = A[one.a[0]].text.length / Math.max(1, B[one.b[0]].text.length);
+    if (r < 0.5 || r > 2 || A[one.a[0]].type !== B[one.b[0]].type) continue;
+    pairs.splice(k, 2, { ...one, sim: dice(wa[one.a[0]], wb[one.b[0]]), paraphrase: true });
+  }
+  return pairs;
 }
 
 // chrF (character n-gram F-score, β = 2) over whole texts, 0–100.
@@ -112,7 +124,7 @@ export function compare(mtl, ref, { canon = x => x } = {}) {
   let dlg = 0, exact = 0, voice = 0, looseOk = 0;
   const confusion = new Map();
   for (const p of pairs) {
-    if (!p.a.length || !p.b.length || p.sim < 0.25) continue;
+    if (!p.a.length || !p.b.length || (p.sim < 0.25 && !p.paraphrase)) continue;
     const a = A[p.a[0]], b = B[p.b[0]];
     if (a.type !== 'dialogue' || b.type !== 'dialogue') continue;
     dlg++;
@@ -122,9 +134,9 @@ export function compare(mtl, ref, { canon = x => x } = {}) {
     if (loose(canon(la)) === loose(canon(lb))) looseOk++;
     else { const k = `${lb} → ${la}`; confusion.set(k, (confusion.get(k) ?? 0) + 1); }
   }
-  const matchedRef = new Set(pairs.filter(p => p.a.length && p.sim >= 0.12).flatMap(p => p.b));
+  const matchedRef = new Set(pairs.filter(p => p.a.length && (p.sim >= 0.12 || p.paraphrase)).flatMap(p => p.b));
   const unmatchedRef = B.map((s, j) => ({ j, s })).filter(x => !matchedRef.has(x.j));
-  const matchedMtl = new Set(pairs.filter(p => p.b.length && p.sim >= 0.12).flatMap(p => p.a));
+  const matchedMtl = new Set(pairs.filter(p => p.b.length && (p.sim >= 0.12 || p.paraphrase)).flatMap(p => p.a));
   const unmatchedMtl = A.map((s, i) => ({ i, s })).filter(x => !matchedMtl.has(x.i));
   const pn = (m, other) => [...m].filter(([w, c]) => c >= 2 && !other.has(w)).sort((x, y) => y[1] - x[1]).map(([w, c]) => `${w} ×${c}`);
   const pa = properNouns(A), pb = properNouns(B);
@@ -147,7 +159,7 @@ export function compare(mtl, ref, { canon = x => x } = {}) {
       .sort((x, y) => (y.ref.length + y.mtl.length) * (1 - y.sim) - (x.ref.length + x.mtl.length) * (1 - x.sim)).slice(0, 25),
     refWithoutMatch: unmatchedRef.filter(x => x.s.text.length >= 50).slice(0, 25).map(x => ({ j: x.j, ref: show(x.s) })),
     mtlWithoutMatch: unmatchedMtl.filter(x => x.s.text.length >= 50).slice(0, 25).map(x => ({ i: x.i, mtl: show(x.s) })),
-    speakerMismatches: pairs.filter(p => p.a.length && p.b.length && p.sim >= 0.25 && A[p.a[0]].type === 'dialogue' && B[p.b[0]].type === 'dialogue' && loose(canon(label(A[p.a[0]]))) !== loose(canon(label(B[p.b[0]]))))
+    speakerMismatches: pairs.filter(p => p.a.length && p.b.length && (p.sim >= 0.25 || p.paraphrase) && A[p.a[0]].type === 'dialogue' && B[p.b[0]].type === 'dialogue' && loose(canon(label(A[p.a[0]]))) !== loose(canon(label(B[p.b[0]]))))
       .slice(0, 40).map(p => ({ mtl: show(A[p.a[0]]), ref: show(B[p.b[0]]) })),
   };
   return { metrics, review, pairs };
