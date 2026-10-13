@@ -141,18 +141,20 @@ with its neighbours as context and comes back in its place; DeepL's quality-opti
 instructions (fluent literary English, past-tense narration, nothing added or left out). Names and terms come from a
 DeepL glossary built from the style guide: its glossary tables, the character index's names, the nicknames, codenames
 and titles in its notes, every character name with the honorific suffixes from its table (Subaru-kun, Emilia-sama),
-and two WCT nicknames the guide lacks; about 2,000 entries. DeepL API Free allows one glossary per account, so an
-older glossary this app made is deleted to make room. Punctuation follows the guide (―― for em dashes, a single …),
+and two WCT nicknames the guide lacks; about 2,000 entries. Two-kana names (ミミ, ライ) are left out: DeepL matched
+them inside other words (ミミズ, an earthworm, became "Mimi") and gets those names right by itself. DeepL API Free
+allows one glossary per account, so an older glossary this app made is deleted to make room. Punctuation follows the guide (―― for em dashes, a single …),
 and wordless speech (「――――」, 「――っ」) is written out WCT's way without DeepL. DeepL API Free has a monthly
 character allowance (1,000,000 on this key; a chapter is 10,000–25,000 characters; Settings → Machine translation
 shows the count); DeepL API Pro is $25 per million characters. Chapters Claude declined are translated by DeepL when
 opened. Without a DeepL key the Claude engine described above is used (`MTL_ENGINE=claude` forces it).
 
 **Claude's reading of the chapter** (`shared/labels.js`). When the server also has `ANTHROPIC_API_KEY`, a DeepL
-chapter starts with one Claude request that reads the Japanese and answers with line numbers, speaker names and each
-character's pronouns, never the book's text. DeepL then gets that as context: each speech line carries its speaker in
-a tag DeepL keeps out of the translation, and the pronouns go in as custom instructions (Japanese usually leaves
-gender unsaid). The names go on the finished lines (`Name: [text]`). Claude reads the Japanese rather than DeepL's
+chapter starts with one Claude request (high effort) that reads the Japanese and answers with line numbers, speaker
+names, and each character's pronouns and Japanese name, never the book's text. DeepL then gets that as context: each
+speech line carries its speaker in a tag DeepL keeps out of the translation, and the pronouns and name spellings go
+in as custom instructions ("Reala she/her", "リアラ → Reala"), since Japanese usually leaves gender unsaid and DeepL
+otherwise spells an unfamiliar name two ways in one chapter. The names go on the finished lines (`Name: [text]`). Claude reads the Japanese rather than DeepL's
 English because who is talking shows in first-person pronouns, sentence endings and forms of address, which the style
 guide's character index records and English flattens. Labels follow the guide's speaker-tag conventions: the name
 the chapter's narration uses (codenames included), `???` for a voice the narration hasn't shown yet, the narration's
@@ -161,8 +163,9 @@ a plain name is dropped, and a near-miss spelling of a known name is corrected. 
 without the hints, the speech stays unlabeled (read with the "dialogue without a name" voice), and Claude isn't asked
 again. A failed request is retried by the next two requests; after a third failure, when the Anthropic account is out
 of credit or refuses the key, or when the month's budget is used up, DeepL goes on without and the finished chapter
-shows an **Add speaker labels** button (`node scripts/mtl.mjs relabel <id…>` does the same). About $0.10–0.25 a
-chapter, counted against `MTL_MONTHLY_USD`. `MTL_LABELS=off` turns it off; `MTL_LABEL_MODEL` picks another model.
+shows an **Add speaker labels** button (`node scripts/mtl.mjs relabel <id…>` does the same). About $0.05 a chapter
+(the style guide in the prompt is cached), counted against `MTL_MONTHLY_USD`. `MTL_LABELS=off` turns it off;
+`MTL_LABEL_MODEL` and `MTL_LABEL_EFFORT` (default `high`) change the model and effort.
 
 **Checking it against WCT** (Oct 2026, `scripts/mtl.mjs eval-set`, through the deployed server's keys): the first part
 of eight chapters WCT translated (Arc 3 ch. 13, Arc 4 ch. 5, Arc 7 ch. 48, Arc 8 ch. 30, Arc 9 ch. 50, Arc 10 ch.
@@ -174,11 +177,18 @@ of eight chapters WCT translated (Arc 3 ch. 13, Arc 4 ch. 5, Arc 7 ch. 48, Arc 8
 | line by line, 680-entry glossary (first version) | 8.6% | 24.5% | 68.7 |
 | document context, quality-optimized model, instructions, new glossary | 5.6% | 18.1% | 68.7 |
 | + pronouns from Claude's reading | 5.1% | 18.8% | 68.6 |
-| + who says each line (the current setup) | 4.4–4.8% | 16.6–16.8% | 68.3 |
+| + who says each line | 4.4–4.8% | 16.6–16.8% | 68.3 |
 
-Most remaining major errors give an action to the wrong person or misread a short line. Speaker labels matched WCT's
-exactly on 85% of 314 matched speech lines; 2.5% named a different character, 6% differed on when a newcomer stops
-being `???` or a description, and 5% described an unnamed person in other words.
+Speaker labels on the same lines went from 76% exact agreement with WCT to 88% (high effort, rules following the
+guide's speaker-tag conventions, the worked example).
+
+The finished setup was then checked on five full chapters kept out of the tuning (Arc 4 ch. 10, Arc 5 ch. 30, Arc 6
+ch. 40, Arc 10 ch. 20 and 22; 1,520 lines, 67,000 DeepL characters): **3.1% major errors** (mostly an action given
+to the wrong person), 10.3% minor, chrF 74.3, and 99.4% of WCT's text matched (nothing left out). Speaker labels
+matched WCT's exactly on **88.9%** of 579 speech lines and named a different character on **1.7%**; the rest are
+convention differences: when a newcomer stops being `???` or a description (5.9%), and other words for an unnamed
+person (3.4%). A minor character the style guide doesn't list can be romanized differently from WCT (Liara for
+Reala), consistently within the chapter.
 
 Setup (DeepL): `npx wrangler pages secret put DEEPL_API_KEY` and deploy; with `ANTHROPIC_API_KEY` set as well,
 Claude adds the speaker labels. Setup (Claude): `npx wrangler pages secret put ANTHROPIC_API_KEY` and deploy (the
