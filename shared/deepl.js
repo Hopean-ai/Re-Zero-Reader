@@ -4,12 +4,14 @@
 // `context` (not translated, not billed). Names and terms come from a DeepL glossary built from the WCT
 // style guide (glossary tables plus the character index's Japanese names), created once per guide
 // version and remembered in KV. DeepL has no notion of who speaks, so a whole-line 「…」 becomes
-// unlabeled speech ([text]) and is read with the "dialogue without a name" voice.
+// unlabeled speech ([text]); Claude adds the speaker labels afterwards (shared/labels.js) when the
+// server has an Anthropic key, otherwise it's read with the "dialogue without a name" voice.
 //
 // Free API keys end in ":fx" (500,000 characters a month at no cost); others are DeepL API Pro.
 
 import { STYLE_GUIDE } from './mtl-guide.js';
 import { isSeparator } from './parse.js';
+import { speechOf } from './labels.js';
 
 const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
@@ -73,8 +75,6 @@ async function glossaryId(d) {
 
 // Ruby: keep the base text (an emphasis-dot ruby carries no words).
 const plain = l => l.replace(/《[^》]*》/g, '');
-// A whole-line quote is speech: translate what's inside, return it as [text].
-const speech = l => { const m = l.match(/^[「『](.*)[」』]$/s); return m ? m[1] : null; };
 
 // Same shape as translatePart in mtl.js: {k, lines: {n: text}, title, terms, usage, model}.
 export async function deeplPart({ d, src, plan, k }) {
@@ -84,7 +84,7 @@ export async function deeplPart({ d, src, plan, k }) {
   for (let n = from + 1; n <= to; n++) {
     const line = src.lines[n - 1];
     if (isSeparator(line)) continue;
-    const inner = speech(line);
+    const inner = speechOf(line);   // a whole-line quote is speech: translate what's inside, return [text]
     jobs.push({ n, text: plain(inner ?? line), speech: inner != null, context: src.lines.slice(Math.max(0, n - 6), n - 1).map(plain).join('\n') });
   }
   const sub = k === 0 ? src.title.match(/『(.*)』/)?.[1] : null;

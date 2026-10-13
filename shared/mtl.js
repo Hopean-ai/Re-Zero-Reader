@@ -7,23 +7,28 @@
 // a minute; every part sees the chapter so far in English, the previous chapter's ending and the names
 // already chosen, so names, speaker labels and tone stay consistent.
 //
+// With DeepL as the engine, Claude adds the speaker labels afterwards (shared/labels.js): one more step
+// after the last part, reading the Japanese and answering with line numbers and names only.
+//
 //   GET  /api/chapter/mtl--…        the translated chapter, or 202 {mtl: {status, done, total}} (owner only)
-//   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only
+//   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only;
+//                                   {relabel: true} redoes speaker labels that were skipped or failed
 //   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
 //
 // Storage: blobs in R2 (env.AUDIO) under mtl/<id>/ — src.json (the Japanese lines), <job>/plan.json,
-// <job>/p<k>.json (translated lines), chapter.json (the finished chapter) — plus mtl/terms.json, the
-// names learned so far. Chapter state, locks and the monthly spend are in D1 (KV fallback for dev).
+// <job>/p<k>.json (translated lines), <job>/labels.json (speaker labels), chapter.json (the finished
+// chapter) — plus mtl/terms.json, the names learned so far, and mtl/speakers.json, the labels used.
+// Chapter state, locks and the monthly spend are in D1 (KV fallback for dev).
 // Translations are for the owner's personal use only: reading and translating them needs cloud voice access
 // (the OWNER_NS check in audio.js), and the prompt says so.
 
 import Anthropic from '@anthropic-ai/sdk';
 import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
-import { PRESET_CAST } from '../public/js/presets.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate } from './deepl.js';
+import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -41,12 +46,17 @@ const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(dat
 const monthKey = () => new Date().toISOString().slice(0, 7);
 const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 
-// Engine: DeepL when DEEPL_API_KEY is set (or MTL_ENGINE=deepl), otherwise Claude.
+const hasAnthropic = env => !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN);
+
+// Engine: DeepL when DEEPL_API_KEY is set (or MTL_ENGINE=deepl), otherwise Claude. DeepL chapters get
+// speaker labels from Claude when there's an Anthropic key (MTL_LABELS=off turns that off).
 export function settings(env = {}) {
   const engine = env.MTL_ENGINE || (env.DEEPL_API_KEY ? 'deepl' : 'claude');
   return {
     engine,
     model: engine === 'deepl' ? 'deepl' : env.MTL_MODEL || DEFAULT_MODEL,
+    labels: engine === 'deepl' && env.MTL_PROVIDER !== 'mock' && hasAnthropic(env) && env.MTL_LABELS !== 'off',
+    labelModel: env.MTL_LABEL_MODEL || DEFAULT_MODEL,
     effort: env.MTL_EFFORT || 'medium',
     partChars: Math.max(1500, Math.min(12000, +(env.MTL_PART_CHARS ?? 4500))),
     capUsd: +(env.MTL_MONTHLY_USD ?? DEFAULT_CAP_USD),
@@ -54,9 +64,6 @@ export function settings(env = {}) {
 }
 
 // ---------- the prompt ----------
-
-// Speaker labels the reader's voice cast already uses (presets.js), so lines get the right voices.
-const SPEAKERS = Object.keys(PRESET_CAST.cast).filter(n => !/unnamed|group of/i.test(n)).join(', ');
 
 export const RULES = `You translate chapters of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki from the original web version into English. The translation is read in a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. It fills a gap in the Witch Cult Translations (WCT) fan translation, so it should read as if WCT had translated it: follow the WCT style guide at the end of this prompt. Its glossary and character index are authoritative for names, terms, titles, honorifics and how each character speaks.
 
@@ -214,16 +221,11 @@ function mockReply(user) {
     usage: [{ usage: { input_tokens: Math.round(user.length / 2), output_tokens: Math.round(out.join('\n').length / 4) }, model: 'mock' }], model: 'mock', stop: 'end_turn' };
 }
 
-export const configured = env => env.MTL_PROVIDER === 'mock' || (settings(env).engine === 'deepl' ? !!env.DEEPL_API_KEY : !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN));
+export const configured = env => env.MTL_PROVIDER === 'mock' || (settings(env).engine === 'deepl' ? !!env.DEEPL_API_KEY : hasAnthropic(env));
 const jobPrefix = cfg => (cfg.engine === 'deepl' ? 'd1' : MTL_PROMPT_VERSION);
 
-export function makeClient(env) {
-  if (env.MTL_PROVIDER === 'mock') return { mock: true };
-  if (settings(env).engine === 'deepl') {
-    if (!env.DEEPL_API_KEY) throw Object.assign(new Error('Machine translation is not set up: the server has no DEEPL_API_KEY.'), { status: 501 });
-    return { deepl: { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE } };
-  }
-  if (!env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN) throw Object.assign(new Error('Machine translation is not set up: the server has no ANTHROPIC_API_KEY.'), { status: 501 });
+function anthropic(env) {
+  if (!hasAnthropic(env)) throw Object.assign(new Error('Machine translation is not set up: the server has no ANTHROPIC_API_KEY.'), { status: 501 });
   return new Anthropic({
     apiKey: env.ANTHROPIC_API_KEY ?? null, authToken: env.ANTHROPIC_AUTH_TOKEN ?? null,
     ...(env.ANTHROPIC_BASE_URL ? { baseURL: env.ANTHROPIC_BASE_URL } : {}),
@@ -231,25 +233,34 @@ export function makeClient(env) {
   });
 }
 
-async function callModel(client, { model, effort }, user) {
+export function makeClient(env) {
+  if (env.MTL_PROVIDER === 'mock') return { mock: true };
+  if (settings(env).engine === 'deepl') {
+    if (!env.DEEPL_API_KEY) throw Object.assign(new Error('Machine translation is not set up: the server has no DEEPL_API_KEY.'), { status: 501 });
+    return { deepl: { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE } };
+  }
+  return anthropic(env);
+}
+
+// One request to the requested model only: no server-side fallback to another model if it declines.
+async function callModel(client, { model, effort }, user, { system = SYSTEM_PROMPT, task } = {}) {
   if (client.mock) return mockReply(user);
-  const request = {
+  const res = await client.messages.create({
     model, max_tokens: 16000,
     output_config: { effort },
-    system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: user }],
-  };
-  const res = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+  });
   const usage = [{ usage: res.usage, model: res.model }];
-  if (res.stop_reason === 'refusal') throw declined(`a ${res.stop_details?.category ?? 'policy'} refusal`, [{ usage }]);
+  if (res.stop_reason === 'refusal') throw declined(`a ${res.stop_details?.category ?? 'policy'} refusal`, [{ usage }], task);
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
   return { text, usage, model: res.model, stop: res.stop_reason };
 }
 
-// Claude may decline to translate (a refusal, or a reply that explains instead of translating, e.g. because
+// Claude may decline (a refusal, or a reply that explains instead of doing the task, e.g. because
 // translating a whole chapter reproduces the book). That decision stands: no other model, no re-asking.
-function declined(reason, calls) {
-  return Object.assign(new Error(`Claude declined to translate this chapter (${String(reason).replace(/\s+/g, ' ').trim().slice(0, 280)}).`), { status: 422, declined: true, calls });
+function declined(reason, calls, task = 'translate this chapter') {
+  return Object.assign(new Error(`Claude declined to ${task} (${String(reason).replace(/\s+/g, ' ').trim().slice(0, 280)}).`), { status: 422, declined: true, calls });
 }
 
 const ZERO = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, usd: 0, calls: 0 });
@@ -298,6 +309,37 @@ export async function translatePart({ client, cfg, arc, src, plan, k, done, term
   return { k, lines: out, title: got.title, terms: newTerms, usage: addUp(calls), model: calls[0].model };
 }
 
+// ---------- speaker labels (DeepL chapters) ----------
+
+// Who says each whole-line quote, from one Claude request over the chapter's Japanese (shared/labels.js).
+// Returns {status: 'done' | 'declined', labels: {n: name}, usage, model, reason?}. A refusal, or a reply
+// with no labels in it, is a decline: it stands (no other model, no re-asking) and the chapter keeps its
+// unlabeled speech. Other failures (network, overload, a cut-off reply) throw with the usage in e.calls.
+export async function labelChapter({ client, cfg, arc, src, known = [] }) {
+  const want = speechLines(src);
+  if (!want.length) return { status: 'done', labels: {}, usage: ZERO(), model: null };
+  const task = 'label the speakers in this chapter';
+  let r;
+  try { r = await callModel(client, { model: cfg.labelModel, effort: cfg.effort }, labelPrompt({ arc, src, want, known }), { system: LABEL_SYSTEM, task }); }
+  catch (e) {
+    if (e.declined) return { status: 'declined', labels: {}, usage: addUp(e.calls ?? []), model: cfg.labelModel, reason: e.message };
+    throw e;
+  }
+  const calls = [r], labels = parseLabels(r.text, want);
+  if (!Object.keys(labels).length) {
+    if (r.stop === 'max_tokens') throw Object.assign(new Error('the speaker labels were cut off'), { status: 502, calls });
+    return { status: 'declined', labels: {}, usage: addUp(calls), model: r.model, reason: declined(r.text || 'empty reply', calls, task).message };
+  }
+  return { status: 'done', labels, usage: addUp(calls), model: r.model };
+}
+
+// A generous estimate of one labeling request, for the budget check: the cached system prompt written
+// once, the chapter's Japanese, and the reasoning plus one short line per label.
+function labelEstimate(cfg, src) {
+  const [i, o] = PRICES[cfg.labelModel] ?? PRICES[DEFAULT_MODEL];
+  return (32000 * i * 1.25 + src.lines.join('').length * 1.2 * i + (8000 + speechLines(src).length * 12) * o) / 1e6;
+}
+
 // ---------- assembling a chapter ----------
 
 export function mtlHeading(entry, enTitle) {
@@ -306,21 +348,24 @@ export function mtlHeading(entry, enTitle) {
   return { title: `Arc ${entry.arc}, ${kind} – “${enTitle}”`, tocTitle: `${kind}: ${enTitle}` };
 }
 
-export async function assemble(entry, src, parts, meta = {}) {
-  const lines = {};
+// `labeled`: the speaker-label step's result for a DeepL chapter (labelChapter), or null.
+export async function assemble(entry, src, parts, meta = {}, labeled = null) {
+  let lines = {};
   for (const p of parts) Object.assign(lines, p.lines);
+  if (labeled) lines = applyLabels(lines, labeled.labels);
   const blocks = src.lines.map((l, i) => ({ tag: 'p', text: isSeparator(l) ? '※ ※ ※' : lines[i + 1] }));
   const segments = blocksToSegments(blocks).map((s, i) => ({ ...s, i }));
   const enTitle = parts.find(p => p.title)?.title || src.title.match(/『(.*)』/)?.[1] || src.title;
   const { title, tocTitle } = mtlHeading(entry, enTitle);
   const usage = ZERO();
-  for (const p of parts) for (const k of Object.keys(usage)) usage[k] += p.usage?.[k] ?? 0;
+  for (const p of labeled ? [...parts, labeled] : parts) for (const k of Object.keys(usage)) usage[k] += p.usage?.[k] ?? 0;
   usage.usd = +usage.usd.toFixed(4);
+  const labels = labeled && { status: labeled.status, model: labeled.model ?? null, count: Object.values(labeled.labels ?? {}).filter(l => l !== '-').length, ...(labeled.reason ? { reason: labeled.reason } : {}) };
   return {
     id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle,
     sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     sourceModified: null, fetchedAt: new Date().toISOString(),
-    mtl: { model: parts[0]?.model ?? null, promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...meta },
+    mtl: { model: parts[0]?.model ?? null, promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...meta },
     contentHash: await contentHash(segments),
     stats: summarize(segments),
     segments,
@@ -465,6 +510,45 @@ async function source(env, entry, fetchText) {
 
 const row0Declined = (row, cfg) => row?.status === 'declined' && cfg.engine !== 'claude';
 
+// Units of work in a job: its parts, plus the speaker-label step for DeepL.
+const steps = plan => plan.parts.length + (plan.labels ? 1 : 0);
+
+// Why a finished chapter's speaker labels can't be redone ('done' when there's nothing to redo), or null.
+function noRelabel(finished, cfg) {
+  const s = finished.mtl?.labels?.status;
+  if (finished.mtl?.model !== 'deepl' || !finished.mtl?.job || s === 'done') return 'done';
+  if (s === 'declined') return 'Claude declined to label the speakers in this chapter, and that stands.';
+  if (!cfg.labels) return 'Speaker labels need DeepL as the engine and an ANTHROPIC_API_KEY on the server (and MTL_LABELS not set to off).';
+  return null;
+}
+
+// The speaker-label step of a DeepL chapter. Skipped (speech stays unlabeled) when labels are off or the
+// month's budget can't cover it. Any other failure but a decline fails the request, so the client asks
+// again; after three tries the chapter is put together without labels (the reader's Add speaker labels
+// button can try again later).
+async function labelStep({ env, cfg, state, store, row, plan, base, entry, src, id }) {
+  const skip = reason => ({ status: 'skipped', reason, labels: {}, usage: ZERO(), model: null });
+  if (!cfg.labels) return skip('speaker labels are off (no ANTHROPIC_API_KEY, or MTL_LABELS=off)');
+  const m = monthKey(), used = await state.usage(m);
+  if (used.usd + labelEstimate(cfg, src) > cfg.capUsd) return skip(`the monthly budget is used up ($${used.usd.toFixed(2)} of $${cfg.capUsd})`);
+  let labeled;
+  try {
+    labeled = await labelChapter({ client: anthropic(env), cfg, arc: entry.arc, src, known: knownLabels(await store.get('mtl/speakers.json') ?? {}) });
+  } catch (e) {
+    const u = addUp(e.calls ?? []);
+    if (u.calls) { await state.addUsage(m, u); row.cost = (row.cost ?? 0) + u.usd; await state.update(id, { cost: row.cost }); }
+    plan.labelTries = (plan.labelTries ?? 0) + 1;
+    await store.put(`${base}/plan.json`, plan);
+    const why = String(e.error?.error?.message ?? e.message ?? e).slice(0, 240);   // the API's own message, not the raw body
+    if (plan.labelTries < 3) throw Object.assign(new Error(`Adding speaker labels failed: ${why}`), { status: 502, stage: 'labels' });
+    labeled = { status: 'error', reason: `the labeling request failed: ${why}`, labels: {}, usage: ZERO(), model: null };
+  }
+  await state.addUsage(m, labeled.usage);
+  row.cost = (row.cost ?? 0) + labeled.usage.usd;
+  await state.update(id, { cost: row.cost });
+  return labeled;
+}
+
 // ---------- routes ----------
 
 // Translations are locked behind cloud voice access: the same owner check as generated audio.
@@ -485,11 +569,14 @@ export async function mtlChapter(request, env, entry, { prevId, nextId }) {
   // A Claude decline doesn't apply once another engine translates.
   if (row0Declined(await stateStore(env).get(entry.id), settings(env))) await stateStore(env).update(entry.id, { status: 'new', error: null });
   if (done) return json({ ...done, order: entry.order, prevId, nextId });
-  const row = await stateStore(env).get(entry.id);
+  const row = await stateStore(env).get(entry.id), cfg = settings(env);
+  // Every part translated and only the speaker labels to go: say so.
+  const plan = row?.job && row.done && row.done >= row.parts - 1 ? await blobs(env).get(`mtl/${entry.id}/${row.job}/plan.json`) : null;
   return json({
     id: entry.id, order: entry.order, arc: entry.arc, title: entry.title, tocTitle: entry.title, sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     segments: [], stats: summarize([]), prevId, nextId,
-    mtl: { status: ['error', 'declined'].includes(row?.status) ? row.status : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null, configured: configured(env), engine: settings(env).engine },
+    mtl: { status: ['error', 'declined'].includes(row?.status) ? row.status : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null,
+      configured: configured(env), engine: cfg.engine, labels: cfg.labels, ...(plan?.labels && row.done >= plan.parts.length ? { stage: 'labels' } : {}) },
   }, 202);
 }
 
@@ -513,11 +600,11 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   if (path === '/api/mtl/status') {
     const m = monthKey();
     return json({ month: m, usage: await state.usage(m), capUsd: cfg.capUsd, model: cfg.model, effort: cfg.effort,
-      engine: cfg.engine, configured: configured(env), chapters: await state.all() });
+      engine: cfg.engine, labels: cfg.labels, labelModel: cfg.labels ? cfg.labelModel : null, configured: configured(env), chapters: await state.all() });
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {
-    const { id, restart = false } = await request.json();
+    const { id, restart = false, relabel = false } = await request.json();
     const { value: toc } = await getToc();
     const idx = toc.chapters.findIndex(c => c.id === id);
     const entry = toc.chapters[idx];
@@ -526,10 +613,16 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     const progress = row => ({ id, status: row?.status ?? 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null });
     if (!restart) {
       // Finished, unless a newer job (Translate again) is still running: then keep going with that one.
+      // Relabel goes on with the finished job when its speaker labels were skipped or failed.
       const row = await state.get(id), finished = await store.get(`mtl/${id}/chapter.json`);
-      if (finished && (!row?.job || row.status === 'done' || finished.mtl?.job === row.job)) return json({ ...progress(row), status: 'done' });
+      if (finished && (!row?.job || row.status === 'done' || finished.mtl?.job === row.job)) {
+        const why = relabel ? noRelabel(finished, cfg) : 'done';
+        if (why === 'done') return json({ ...progress(row), status: 'done' });
+        if (why) return json({ ...progress(row), status: 'done', error: why }, 409);
+      }
     }
     if (!(await state.lock(id))) return json({ ...progress(await state.get(id)), status: 'busy', retryAfter: 15 });
+    let redo = false;
     try {
       const client = makeClient(env);
       let row = await state.get(id);
@@ -541,12 +634,19 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       const src = await source(env, entry, fetchText);
       let plan = await store.get(`${base}/plan.json`);
       if (!plan) {
-        plan = { parts: planParts(src.lines, cfg.partChars), terms: {}, createdAt: Date.now() };
+        plan = { parts: planParts(src.lines, cfg.partChars), terms: {}, labels: cfg.labels, createdAt: Date.now() };
         await store.put(`${base}/plan.json`, plan);
-        await state.update(id, { parts: plan.parts.length, status: 'running' });
+        await state.update(id, { parts: steps(plan), status: 'running' });
       }
       const parts = [];
       for (let k = 0; k < plan.parts.length; k++) { const p = await store.get(`${base}/p${k}.json`); if (!p) break; parts.push(p); }
+      // Add speaker labels: run the label step again on the finished job (the chapter stays 'done' meanwhile).
+      if (relabel && !restart && parts.length === plan.parts.length && cfg.labels && !['done', 'declined'].includes((await store.get(`${base}/labels.json`))?.status)) {
+        redo = true;
+        plan.labels = true; plan.labelTries = 0;
+        await store.put(`${base}/plan.json`, plan);
+      }
+      let worked = false;
       if (parts.length < plan.parts.length) {
         const k = parts.length;
         const m = monthKey(), used = await state.usage(m);
@@ -576,7 +676,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
             const { from, to } = plan.parts[k], mid = from + Math.floor((to - from) / 2);
             plan.parts.splice(k, 1, { from, to: mid }, { from: mid, to });
             await store.put(`${base}/plan.json`, plan);
-            await state.update(id, { parts: plan.parts.length, error: null });
+            await state.update(id, { parts: steps(plan), error: null });
             return json(progress(await state.get(id)));
           }
           throw e;
@@ -588,20 +688,33 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         await state.addUsage(m, part.usage);
         row.cost = (row.cost ?? 0) + part.usage.usd;
         await state.update(id, { done: parts.length, cost: row.cost, error: null, status: 'running' });
+        worked = true;
       }
       if (parts.length === plan.parts.length) {
-        const chapter = await assemble(entry, src, parts, { job: row.job, costUsd: +(row.cost ?? 0).toFixed(4) });
+        // DeepL chapters: the speaker labels are the last step, a request of their own.
+        let labeled = null;
+        if (plan.labels) {
+          labeled = redo ? null : await store.get(`${base}/labels.json`);
+          if (!labeled && worked) return json({ ...progress(await state.get(id)), stage: 'labels' });
+          if (!labeled) {
+            labeled = await labelStep({ env, cfg, state, store, row, plan, base, entry, src, id });
+            await store.put(`${base}/labels.json`, { ...labeled, at: new Date().toISOString() });
+            if (labeled.status === 'done') await store.put('mtl/speakers.json', countLabels(await store.get('mtl/speakers.json') ?? {}, labeled.labels));
+          }
+        }
+        const chapter = await assemble(entry, src, parts, { job: row.job, costUsd: +(row.cost ?? 0).toFixed(4) }, labeled);
         await store.put(`mtl/${id}/chapter.json`, chapter);
         await store.put('mtl/terms.json', { ...(await store.get('mtl/terms.json') ?? {}), ...plan.terms });
-        await state.update(id, { status: 'done', title: chapter.mtl.enTitle, done: parts.length, error: null });
+        await state.update(id, { status: 'done', title: chapter.mtl.enTitle, parts: steps(plan), done: steps(plan), error: null });
         await onDone?.(id);
-        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle });
+        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, ...(labeled ? { labels: chapter.mtl.labels } : {}) });
       }
       return json(progress(await state.get(id)));
     } catch (e) {
-      const status = e.declined ? 'declined' : 'error';
+      // A failed relabel leaves the finished chapter as it was.
+      const status = redo ? 'done' : e.declined ? 'declined' : 'error';
       await state.update(id, { status, error: String(e.message ?? e).slice(0, 300) });
-      return json({ ...progress(await state.get(id)), status, error: String(e.message ?? e), ...(e.code ? { code: e.code } : {}) }, e.status ?? 502);
+      return json({ ...progress(await state.get(id)), status: redo ? 'error' : status, error: String(e.message ?? e), ...(e.code ? { code: e.code } : {}), ...(e.stage ? { stage: e.stage } : {}) }, e.status ?? 502);
     } finally {
       await state.unlock(id);
     }

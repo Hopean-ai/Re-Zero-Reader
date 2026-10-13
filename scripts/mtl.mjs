@@ -7,6 +7,7 @@
 //   translate <id…>                   translate those chapters on the server; waits until each is done
 //   translate --ahead N               the next N untranslated chapters after the account's reading position
 //   translate --all [--yes]           every untranslated chapter (asks first unless --yes)
+//   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
 //
 // Locally (calls Claude from this process; needs ANTHROPIC_API_KEY, or --mock for a dry run):
 //   eval <arc> <chapter> [--parts N] [--mock] [--out dir]
@@ -96,15 +97,16 @@ if (cmd === 'status') {
   if (!st.ok) fail(st.body.error);
   const rows = new Map(st.body.chapters.map(c => [c.id, c]));
   const mtl = toc.chapters.filter(c => c.kind === 'mtl');
-  console.log(`${mtl.length} chapters have no English translation. Engine ${st.body.engine === 'deepl' ? 'DeepL' : `${st.body.model} (effort ${st.body.effort})`}; ${st.body.configured ? 'server is set up' : `server has NO ${st.body.engine === 'deepl' ? 'DEEPL_API_KEY' : 'ANTHROPIC_API_KEY'}`}.`);
+  console.log(`${mtl.length} chapters have no English translation. Engine ${st.body.engine === 'deepl' ? `DeepL, ${st.body.labels ? `speaker labels by ${st.body.labelModel}` : 'no speaker labels'}` : `${st.body.model} (effort ${st.body.effort})`}; ${st.body.configured ? 'server is set up' : `server has NO ${st.body.engine === 'deepl' ? 'DEEPL_API_KEY' : 'ANTHROPIC_API_KEY'}`}.`);
   console.log(`This month (${st.body.month}): $${st.body.usage.usd.toFixed(2)} of $${st.body.capUsd}, ${st.body.usage.calls} model calls.`);
   for (const c of mtl) {
     const r = rows.get(c.id);
     console.log(`  ${c.id.padEnd(30)} ${(r?.status ?? 'new').padEnd(8)} ${r?.parts ? `${r.done}/${r.parts}`.padEnd(6) : ''.padEnd(6)} ${r?.cost ? `$${r.cost.toFixed(2)}`.padEnd(7) : ''.padEnd(7)} ${c.title}${r?.error ? `  (${r.error})` : ''}`);
   }
 
-} else if (cmd === 'translate') {
-  const ahead = flag(args, '--ahead'), all = has(args, '--all'), yes = has(args, '--yes');
+} else if (cmd === 'translate' || cmd === 'relabel') {
+  const relabel = cmd === 'relabel';
+  const ahead = !relabel && flag(args, '--ahead'), all = !relabel && has(args, '--all'), yes = has(args, '--yes');
   const toc = await publicJson('/toc');
   let ids = args;
   if (ahead || all) {
@@ -118,7 +120,7 @@ if (cmd === 'status') {
     }
     ids = toc.chapters.slice(from).filter(c => c.kind === 'mtl' && !done.has(c.id)).map(c => c.id);
     if (ahead) ids = ids.slice(0, +ahead);
-    if (all && !yes) { console.log(`${ids.length} chapters to translate (roughly $0.3–0.6 each). Re-run with --yes to start.`); process.exit(0); }
+    if (all && !yes) { console.log(`${ids.length} chapters to translate (${st.body.engine === 'deepl' ? 'DeepL characters, plus roughly $0.10–0.25 each for speaker labels' : 'roughly $0.3–0.6 each'}). Re-run with --yes to start.`); process.exit(0); }
   }
   if (!ids.length) { console.log('Nothing to translate.'); process.exit(0); }
   for (const id of ids) {
@@ -126,9 +128,9 @@ if (cmd === 'status') {
     process.stdout.write(`${id}: `);
     let uploaded = false;
     for (let tries = 0; ;) {
-      const r = await api('POST', '/mtl/translate', { id });
+      const r = await api('POST', '/mtl/translate', { id, ...(relabel ? { relabel: true } : {}) });
       const b = r.body;
-      if (b.status === 'done') { console.log(`done${b.title ? ` (${b.title})` : ''}`); break; }
+      if (b.status === 'done') { console.log(`done${b.title ? ` (${b.title})` : ''}${b.labels ? `, speaker labels ${b.labels.status}${b.labels.reason ? `: ${b.labels.reason}` : ''}` : ''}${b.error ? ` (${b.error})` : ''}`); break; }
       if (b.status === 'busy') { process.stdout.write('(busy) '); await new Promise(res => setTimeout(res, (b.retryAfter ?? 15) * 1000)); continue; }
       if (!r.ok && b.code === 'source-blocked' && !uploaded) {
         // syosetu turned the server away: fetch the Japanese page from here and hand it over.
@@ -142,7 +144,7 @@ if (cmd === 'status') {
         console.log(''); fail(b.error === 'quota' ? `monthly budget reached ($${b.usedUsd} of $${b.capUsd})` : b.error ?? `HTTP ${r.status}`);
       }
       tries = 0;
-      process.stdout.write(`${b.done}/${b.total} `);
+      process.stdout.write(`${b.done}/${b.total}${b.stage === 'labels' ? ' (speaker labels next)' : ''} `);
     }
   }
 

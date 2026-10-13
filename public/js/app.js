@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-13.2';
+export const APP_VERSION = '2026-10-13.3';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -267,11 +267,19 @@ function render() {
   const link = text => `<a href="${esc(chapter.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(text)}</a>`;
   frag.push(`${endNav()}
     <p class="note" style="text-align:center">${chapter.kind === 'mtl'
-    ? `Machine translation by ${chapter.mtl?.model === 'deepl' ? 'DeepL' : `Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''}`} of the Japanese web novel (${link('ncode.syosetu.com')}), with names and terms from the Witch Cult Translations style guide. <button class="small" id="mtlRedo">Translate again</button>`
+    ? `Machine translation by ${chapter.mtl?.model === 'deepl' ? 'DeepL' : `Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''}`} of the Japanese web novel (${link('ncode.syosetu.com')}), with names and terms from the Witch Cult Translations style guide.${labelCredit(chapter.mtl)} <button class="small" id="mtlRedo">Translate again</button>`
     : `Translation: ${link(chapter.host)}`}</p>`);
   root.innerHTML = frag.join('');
   elByPos = [...root.querySelectorAll('[data-p]')];
   renderHeader();
+}
+// DeepL chapters: whether Claude labelled the speakers (and a way to try again when it couldn't).
+function labelCredit(m = {}) {
+  if (m.model !== 'deepl') return '';
+  const l = m.labels;
+  if (l?.status === 'done') return ` Speaker labels by Claude${l.model ? ` (${esc(l.model)})` : ''}.`;
+  if (l?.status === 'declined') return ' Claude declined to label the speakers, so dialogue is read with the unnamed voice.';
+  return ` No speaker labels${l?.reason ? ` (${esc(l.reason)})` : ''}. <button class="small" id="mtlRelabel">Add speaker labels</button>`;
 }
 const endNav = () => `<div class="endnav">
     <button class="btn" data-go="${esc(chapter.prevId ?? '')}" ${chapter.prevId ? '' : 'disabled'}>‹ Previous</button>
@@ -368,14 +376,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A chapter Claude declined to translate is left alone: no automatic retries.
 const mtlCanStart = (id, ch) => sync.enabled && ch?.mtl?.configured !== false && ch?.mtl?.status !== 'declined' && !mtlJobs.has(id) && Date.now() - (mtlFailed.get(id) ?? 0) > 600_000;
 
-function mtlTranslate(id, { restart = false } = {}) {
+function mtlTranslate(id, { restart = false, relabel = false } = {}) {
   if (mtlJobs.has(id)) return mtlJobs.get(id);
   const job = (async () => {
     let fails = 0, serverFails = 0;
     for (;;) {
       let r, j;
       try {
-        r = await fetch(`${API}/mtl/translate`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': sync.code ?? '' }, body: JSON.stringify({ id, restart }) });
+        r = await fetch(`${API}/mtl/translate`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': sync.code ?? '' }, body: JSON.stringify({ id, restart, relabel }) });
         j = await r.json();
       } catch (e) {                          // network dropped (app sent to the background, etc.)
         if (++fails > 3) throw e;
@@ -422,10 +430,11 @@ function renderPending() {
   else if (m.status === 'declined') msg = m.error ?? 'Claude declined to translate this chapter.';
   else if (m.status === 'error' || m.status === 'quota') { msg = `The translation stopped: ${m.error ?? 'unknown error'}`; retry = true; }
   else if (m.status === 'busy') msg = `Another device is translating this chapter${total ? ` (part ${Math.min(done + 1, total)} of ${total})` : ''}…`;
-  else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}…` : 'Starting the translation…';
+  else if (m.stage === 'labels') msg = 'Adding speaker labels (the last step)…';
+  else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}${m.labels ? ' (the last part is the speaker labels)' : ''}…` : 'Starting the translation…';
   $('#reader').innerHTML = `<h1>${esc(chapter.tocTitle || chapter.title)}</h1>
     <div class="mtl-wait">
-      <p>No English translation of this chapter exists yet, so it is being machine-translated from the Japanese web novel${m.engine === 'deepl' ? ' by DeepL' : m.engine === 'claude' ? ' by Claude' : ''}, with names and terms from the Witch Cult Translations style guide. It's kept once done.</p>
+      <p>No English translation of this chapter exists yet, so it is being machine-translated from the Japanese web novel${m.engine === 'deepl' ? ' by DeepL' : m.engine === 'claude' ? ' by Claude' : ''}, with names and terms from the Witch Cult Translations style guide${m.engine === 'deepl' && m.labels ? ', and Claude adds the speaker labels' : ''}. It's kept once done.</p>
       <div class="meter-bar"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div>
       <p class="note">${esc(msg)}</p>
       ${retry ? '<div class="flex"><button class="btn" id="mtlRetry">Try again</button></div>' : ''}
@@ -438,8 +447,21 @@ function prefetchNext() {
 }
 $('#reader').addEventListener('click', e => {
   if (e.target.id === 'mtlRetry') { mtlFailed.delete(chapter.id); chapter.mtl = { ...chapter.mtl, status: 'running', error: null }; renderPending(); mtlTranslate(chapter.id).catch(() => {}); }
+  if (e.target.id === 'mtlRelabel') {
+    const id = chapter.id, btn = e.target;
+    btn.disabled = true;
+    toast('Adding speaker labels… you can keep reading', { ms: 3000 });
+    mtlFailed.delete(id);
+    mtlTranslate(id, { relabel: true })
+      .then(j => {
+        if (chapter?.id !== id) return;
+        if (j.labels?.status === 'done') toast('Speaker labels added', { action: 'Show them', onAction: () => openChapter(id, progress?.chapterId === id ? progress.i : -1), ms: 15000 });
+        else { toast(j.error || (j.labels?.reason ? `No speaker labels: ${j.labels.reason}` : 'No speaker labels were added'), { ms: 6000 }); btn.disabled = false; }
+      })
+      .catch(err => { toast(err.message, { ms: 6000 }); btn.disabled = false; });
+  }
   if (e.target.id === 'mtlRedo') {
-    if (!confirm('Translate this chapter again with Claude? It costs roughly $0.30–0.60 and takes a few minutes; the current translation stays until the new one is done.')) return;
+    if (!confirm('Translate this chapter again? It takes a few minutes and counts against this month’s translation budget; the current translation stays until the new one is done.')) return;
     const id = chapter.id;
     toast('Translating again… you can keep reading', { ms: 3000 });
     mtlTranslate(id, { restart: true })
@@ -827,13 +849,13 @@ function renderSettings() {
 }
 async function renderMtlBox() {
   const box = $('#mtlBox'); if (!box) return;
-  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's machine-translated from the Japanese web novel (DeepL, with names and terms from the Witch Cult Translations style guide) and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
+  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's machine-translated from the Japanese web novel (DeepL, with names and terms from the Witch Cult Translations style guide and speaker labels by Claude) and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
   if (!sync.enabled) return;
   try {
     const j = await getJSON(`${API}/mtl/status`, { 'x-sync-code': sync.code });
     const n = j.chapters.filter(c => c.status === 'done').length;
     $('#mtlUse').textContent = j.configured
-      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.engine === 'deepl' ? 'DeepL' : j.model}).`
+      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.engine === 'deepl' ? `DeepL${j.labels ? `, speaker labels by ${j.labelModel}` : ', without speaker labels'}` : j.model}).`
       : 'Not set up on the server yet: it needs a DEEPL_API_KEY secret.';
   } catch (e) { $('#mtlUse').textContent = e.message; }
 }

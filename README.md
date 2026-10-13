@@ -120,8 +120,8 @@ switches to their translation automatically and a saved position on the machine 
   so far in English, the end of the previous chapter and the names chosen in earlier machine-translated chapters
   (`mtl/terms.json`). The reply is one numbered line per source line, speech as `Speaker: [text]`, so speaker
   labels work as they do for WCT chapters. Every line is checked: missing or still-Japanese lines get one repair
-  request, and a part that still has gaps fails instead of being saved. A declined request goes to the API's
-  server-side fallback, and anything it doesn't cover is retried once on `claude-sonnet-5`.
+  request, and a part that still has gaps fails instead of being saved. Requests go to the configured model only:
+  no server-side fallback to another model.
 - **Storage**: Japanese source, parts and the finished chapter in R2 under `mtl/<id>/`; per-chapter state, locks
   (so two devices never translate the same part) and the monthly spend in D1 (`mtl_chapters`, `mtl_usage`).
 - **Personal use only, locked behind cloud voice access**: translating or reading these chapters goes through the
@@ -131,21 +131,35 @@ switches to their translation automatically and a saved position on the machine 
   refuse to do that for a copyrighted book. A declined chapter is marked as such in the reader with Claude's
   reason; it isn't retried automatically, and the translator never switches models or rewords the request to get
   around a decline.
-- **Cost**: about $0.3–0.6 per chapter. A monthly cap (`MTL_MONTHLY_USD`, default $30) refuses parts that would
+- **Cost** (Claude engine): about $0.3–0.6 per chapter. A monthly cap (`MTL_MONTHLY_USD`, default $30) refuses parts that would
   cross it; Settings → Machine translation shows this month's spend. Each MTL chapter has a **Translate again**
   button.
 
 **Engine.** With a `DEEPL_API_KEY` secret the translator uses DeepL (`shared/deepl.js`), and that key is all it
 needs. Each line is translated with the lines before it as context, names and terms come from a DeepL glossary
 built from the style guide (glossary tables plus the character index, about 680 entries, created once and
-remembered), and speech is shown and read as unlabeled dialogue because DeepL doesn't attribute speakers. A free
-key (ending in `:fx`) covers 500,000 characters a month at no cost, about 25–30 chapters; DeepL API Pro is $25 per
-million characters. Chapters Claude declined are translated by DeepL when opened. Without a DeepL key the Claude
-engine described above is used (`MTL_ENGINE=claude` forces it).
+remembered), and speech comes back unlabeled because DeepL doesn't attribute speakers. A free key (ending in
+`:fx`) covers 500,000 characters a month at no cost, about 25–30 chapters; DeepL API Pro is $25 per million
+characters. Chapters Claude declined are translated by DeepL when opened. Without a DeepL key the Claude engine
+described above is used (`MTL_ENGINE=claude` forces it).
 
-Setup (DeepL): `npx wrangler pages secret put DEEPL_API_KEY` and deploy. Setup (Claude): `npx wrangler pages secret put ANTHROPIC_API_KEY` and deploy (the workflow runs `npm ci` so the SDK is
-bundled). Optional variables: `MTL_MODEL` (default `claude-sonnet-5-5`), `MTL_EFFORT` (default `medium`),
-`MTL_PART_CHARS` (default 4500), `MTL_MONTHLY_USD` (default 30). After editing the style guide document, run
+**Speaker labels for DeepL chapters** (`shared/labels.js`). When the server also has `ANTHROPIC_API_KEY`, Claude
+labels the speakers in one more request after the last DeepL part. It reads the Japanese, not DeepL's English: who
+is talking shows in first-person pronouns, sentence endings and forms of address, which the style guide's character
+index records for about 120 characters and which the English flattens. The request holds the chapter in Japanese and
+the numbers of the lines that are one 「…」 or 『…』, with the same rules as the Claude engine (`???` until the
+narration names someone, distinct descriptive labels, the preset speaker list) plus the labels earlier chapters used
+(`mtl/speakers.json`). The reply is line numbers and names only, never the book's text, and anything that isn't a
+plain name is dropped. A decline stands: the chapter keeps unlabeled speech (read with the "dialogue without a
+name" voice) and isn't asked again. A failed request is retried by the next two requests; after a third failure, or
+when the month's budget is used up, the chapter is finished without labels and shows an **Add speaker labels**
+button (`node scripts/mtl.mjs relabel <id…>` does the same). About $0.10–0.25 a chapter, counted against
+`MTL_MONTHLY_USD`. `MTL_LABELS=off` turns this off; `MTL_LABEL_MODEL` picks another model.
+
+Setup (DeepL): `npx wrangler pages secret put DEEPL_API_KEY` and deploy; with `ANTHROPIC_API_KEY` set as well,
+Claude adds the speaker labels. Setup (Claude): `npx wrangler pages secret put ANTHROPIC_API_KEY` and deploy (the
+workflow runs `npm ci` so the SDK is bundled). Optional variables: `MTL_MODEL` (default `claude-sonnet-5-5`),
+`MTL_EFFORT` (default `medium`), `MTL_PART_CHARS` (default 4500), `MTL_MONTHLY_USD` (default 30). After editing the style guide document, run
 `node scripts/mtl-guide.mjs` to regenerate `shared/mtl-guide.js`.
 
 API (`x-sync-code` header): `GET /api/chapter/mtl--…` (the chapter, or 202 with `{mtl: {status, done, total}}` while
@@ -158,6 +172,7 @@ CLI (`scripts/mtl.mjs`, uses `REZERO_SYNC_CODE` like `reader-api.mjs`):
 node scripts/mtl.mjs status                 # untranslated chapters, their state, this month's spend
 node scripts/mtl.mjs translate --ahead 3    # translate the next 3 after the reading position, on the server
 node scripts/mtl.mjs translate --all        # everything (asks first)
+node scripts/mtl.mjs relabel mtl--a3-c55    # DeepL chapter left without speaker labels: ask Claude again
 ANTHROPIC_API_KEY=… node scripts/mtl.mjs eval 10 26 [--parts 2]   # translate a chapter WCT has done and compare
 node scripts/mtl-test.mjs                   # offline tests (no network, no API key)
 ```
