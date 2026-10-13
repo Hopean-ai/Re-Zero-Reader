@@ -75,7 +75,7 @@ Translate faithfully and completely. Keep every detail, image, joke, repetition 
 - Speaker labels: the reader gives each label its own voice, so labels must be accurate and consistent.
   Use the character's short name, as WCT does (usually the given name). When the character is in the speaker list below, use that exact spelling.
   Work out who speaks from the narration around the line, who is present and who is being addressed, and from the speaker's voice: first-person pronoun, sentence endings and verbal tics (the character index lists many). In a back-and-forth between two people, lines alternate unless the text says otherwise.
-  When the narration has not yet identified a new speaker, use ???. When it only describes them, use that description (Man, Old Woman, Soldier, Merchant) until it names them.
+  A character who speaks in a scene before the narration has said who they are is labelled ??? — even when their voice, verbal tics or the previous chapter make it obvious, because WCT leaves that reveal to the narration (this often happens at the start of a chapter or scene). From the moment the narration names or clearly identifies them, use their name. When the narration only describes them, use that description (Man, Old Woman, Soldier, Merchant) until it names them.
   Two people speaking together: A & B: [...]. More: A, B & C: [...]. A crowd: a plural label (Soldiers, Villagers, Everyone).
 - Narration is third person and past tense, following the style guide.
 - Plain text only. No Markdown, HTML, asterisks, underscores or other markup, because the text is read aloud: where the style guide asks for italics, underlining, bold or centering, just write the words.
