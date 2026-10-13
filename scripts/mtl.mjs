@@ -96,7 +96,7 @@ if (cmd === 'status') {
   if (!st.ok) fail(st.body.error);
   const rows = new Map(st.body.chapters.map(c => [c.id, c]));
   const mtl = toc.chapters.filter(c => c.kind === 'mtl');
-  console.log(`${mtl.length} chapters have no English translation. Model ${st.body.model} (effort ${st.body.effort}); ${st.body.configured ? 'server is set up' : 'server has NO ANTHROPIC_API_KEY'}.`);
+  console.log(`${mtl.length} chapters have no English translation. Engine ${st.body.engine === 'deepl' ? 'DeepL' : `${st.body.model} (effort ${st.body.effort})`}; ${st.body.configured ? 'server is set up' : `server has NO ${st.body.engine === 'deepl' ? 'DEEPL_API_KEY' : 'ANTHROPIC_API_KEY'}`}.`);
   console.log(`This month (${st.body.month}): $${st.body.usage.usd.toFixed(2)} of $${st.body.capUsd}, ${st.body.usage.calls} model calls.`);
   for (const c of mtl) {
     const r = rows.get(c.id);

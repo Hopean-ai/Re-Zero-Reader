@@ -135,7 +135,15 @@ switches to their translation automatically and a saved position on the machine 
   cross it; Settings → Machine translation shows this month's spend. Each MTL chapter has a **Translate again**
   button.
 
-Setup: `npx wrangler pages secret put ANTHROPIC_API_KEY` and deploy (the workflow runs `npm ci` so the SDK is
+**Engine.** With a `DEEPL_API_KEY` secret the translator uses DeepL (`shared/deepl.js`), and that key is all it
+needs. Each line is translated with the lines before it as context, names and terms come from a DeepL glossary
+built from the style guide (glossary tables plus the character index, about 680 entries, created once and
+remembered), and speech is shown and read as unlabeled dialogue because DeepL doesn't attribute speakers. A free
+key (ending in `:fx`) covers 500,000 characters a month at no cost, about 25–30 chapters; DeepL API Pro is $25 per
+million characters. Chapters Claude declined are translated by DeepL when opened. Without a DeepL key the Claude
+engine described above is used (`MTL_ENGINE=claude` forces it).
+
+Setup (DeepL): `npx wrangler pages secret put DEEPL_API_KEY` and deploy. Setup (Claude): `npx wrangler pages secret put ANTHROPIC_API_KEY` and deploy (the workflow runs `npm ci` so the SDK is
 bundled). Optional variables: `MTL_MODEL` (default `claude-sonnet-5-5`), `MTL_EFFORT` (default `medium`),
 `MTL_PART_CHARS` (default 4500), `MTL_MONTHLY_USD` (default 30). After editing the style guide document, run
 `node scripts/mtl-guide.mjs` to regenerate `shared/mtl-guide.js`.

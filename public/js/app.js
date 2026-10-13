@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-13.1';
+export const APP_VERSION = '2026-10-13.2';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -267,7 +267,7 @@ function render() {
   const link = text => `<a href="${esc(chapter.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(text)}</a>`;
   frag.push(`${endNav()}
     <p class="note" style="text-align:center">${chapter.kind === 'mtl'
-    ? `Machine translation by Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''} of the Japanese web novel (${link('ncode.syosetu.com')}), following the Witch Cult Translations style guide. <button class="small" id="mtlRedo">Translate again</button>`
+    ? `Machine translation by ${chapter.mtl?.model === 'deepl' ? 'DeepL' : `Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''}`} of the Japanese web novel (${link('ncode.syosetu.com')}), with names and terms from the Witch Cult Translations style guide. <button class="small" id="mtlRedo">Translate again</button>`
     : `Translation: ${link(chapter.host)}`}</p>`);
   root.innerHTML = frag.join('');
   elByPos = [...root.querySelectorAll('[data-p]')];
@@ -357,7 +357,7 @@ function onChapterEnd() {
 }
 
 // ---------- machine-translated chapters ----------
-// Chapters with no English translation are translated from the Japanese web novel by Claude on the
+// Chapters with no English translation are machine-translated from the Japanese web novel on the
 // server, a part at a time. Opening one (or reaching 70% of the chapter before it) starts the job;
 // the reader shows progress and starts playing when it's ready if playback was on.
 const mtlJobs = new Map();                   // id → running translation
@@ -418,14 +418,14 @@ function renderPending() {
   const m = chapter.mtl ?? {}, total = m.total ?? 0, done = Math.min(m.done ?? 0, total);
   let msg, retry = false;
   if (!sync.enabled) msg = 'Machine-translated chapters need sync turned on: Settings → Sync between devices.';
-  else if (m.configured === false) msg = 'Machine translation isn’t set up on the server yet (it needs an ANTHROPIC_API_KEY secret).';
+  else if (m.configured === false) msg = 'Machine translation isn’t set up on the server yet (it needs a DEEPL_API_KEY secret).';
   else if (m.status === 'declined') msg = m.error ?? 'Claude declined to translate this chapter.';
   else if (m.status === 'error' || m.status === 'quota') { msg = `The translation stopped: ${m.error ?? 'unknown error'}`; retry = true; }
   else if (m.status === 'busy') msg = `Another device is translating this chapter${total ? ` (part ${Math.min(done + 1, total)} of ${total})` : ''}…`;
   else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}…` : 'Starting the translation…';
   $('#reader').innerHTML = `<h1>${esc(chapter.tocTitle || chapter.title)}</h1>
     <div class="mtl-wait">
-      <p>No English translation of this chapter exists yet, so it is being translated from the Japanese web novel by Claude, following the Witch Cult Translations style guide. Each part takes a minute or two; it's kept once done.</p>
+      <p>No English translation of this chapter exists yet, so it is being machine-translated from the Japanese web novel${m.engine === 'deepl' ? ' by DeepL' : m.engine === 'claude' ? ' by Claude' : ''}, with names and terms from the Witch Cult Translations style guide. It's kept once done.</p>
       <div class="meter-bar"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div>
       <p class="note">${esc(msg)}</p>
       ${retry ? '<div class="flex"><button class="btn" id="mtlRetry">Try again</button></div>' : ''}
@@ -455,7 +455,7 @@ function renderToc() {
   for (const c of toc.chapters) (arcs[c.arc] ??= []).push(c);
   $('#tocList').innerHTML = Object.entries(arcs).map(([a, list]) => `
     <details data-arc="${a}"><summary>Arc ${a}<span>${list.length}</span></summary>
-    ${list.map(c => `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.kind === 'mtl' ? '<small title="Machine translation by Claude from the Japanese web novel">MTL</small>' : c.host !== 'witchculttranslation.com' ? `<small>${esc(c.host.split('.')[0])}</small>` : ''}</a>`).join('')}
+    ${list.map(c => `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.kind === 'mtl' ? '<small title="Machine translation from the Japanese web novel">MTL</small>' : c.host !== 'witchculttranslation.com' ? `<small>${esc(c.host.split('.')[0])}</small>` : ''}</a>`).join('')}
     </details>`).join('');
   markTocCurrent();
 }
@@ -827,14 +827,14 @@ function renderSettings() {
 }
 async function renderMtlBox() {
   const box = $('#mtlBox'); if (!box) return;
-  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's translated from the Japanese web novel by Claude, following the Witch Cult Translations style guide, and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
+  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's machine-translated from the Japanese web novel (DeepL, with names and terms from the Witch Cult Translations style guide) and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
   if (!sync.enabled) return;
   try {
     const j = await getJSON(`${API}/mtl/status`, { 'x-sync-code': sync.code });
     const n = j.chapters.filter(c => c.status === 'done').length;
     $('#mtlUse').textContent = j.configured
-      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.model}).`
-      : 'Not set up on the server yet: it needs an ANTHROPIC_API_KEY secret.';
+      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.engine === 'deepl' ? 'DeepL' : j.model}).`
+      : 'Not set up on the server yet: it needs a DEEPL_API_KEY secret.';
   } catch (e) { $('#mtlUse').textContent = e.message; }
 }
 const ago = t => { if (!t) return 'never'; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(t).toLocaleString(); };

@@ -23,6 +23,7 @@ import { PRESET_CAST } from '../public/js/presets.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
+import { deeplPart, deeplBase, deeplEstimate } from './deepl.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -40,9 +41,12 @@ const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(dat
 const monthKey = () => new Date().toISOString().slice(0, 7);
 const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 
+// Engine: DeepL when DEEPL_API_KEY is set (or MTL_ENGINE=deepl), otherwise Claude.
 export function settings(env = {}) {
+  const engine = env.MTL_ENGINE || (env.DEEPL_API_KEY ? 'deepl' : 'claude');
   return {
-    model: env.MTL_MODEL || DEFAULT_MODEL,
+    engine,
+    model: engine === 'deepl' ? 'deepl' : env.MTL_MODEL || DEFAULT_MODEL,
     effort: env.MTL_EFFORT || 'medium',
     partChars: Math.max(1500, Math.min(12000, +(env.MTL_PART_CHARS ?? 4500))),
     capUsd: +(env.MTL_MONTHLY_USD ?? DEFAULT_CAP_USD),
@@ -210,8 +214,15 @@ function mockReply(user) {
     usage: [{ usage: { input_tokens: Math.round(user.length / 2), output_tokens: Math.round(out.join('\n').length / 4) }, model: 'mock' }], model: 'mock', stop: 'end_turn' };
 }
 
+export const configured = env => env.MTL_PROVIDER === 'mock' || (settings(env).engine === 'deepl' ? !!env.DEEPL_API_KEY : !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN));
+const jobPrefix = cfg => (cfg.engine === 'deepl' ? 'd1' : MTL_PROMPT_VERSION);
+
 export function makeClient(env) {
   if (env.MTL_PROVIDER === 'mock') return { mock: true };
+  if (settings(env).engine === 'deepl') {
+    if (!env.DEEPL_API_KEY) throw Object.assign(new Error('Machine translation is not set up: the server has no DEEPL_API_KEY.'), { status: 501 });
+    return { deepl: { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE } };
+  }
   if (!env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN) throw Object.assign(new Error('Machine translation is not set up: the server has no ANTHROPIC_API_KEY.'), { status: 501 });
   return new Anthropic({
     apiKey: env.ANTHROPIC_API_KEY ?? null, authToken: env.ANTHROPIC_AUTH_TOKEN ?? null,
@@ -257,6 +268,7 @@ function addUp(calls) {
 // Translate part k: one call, then (only if lines are missing or untranslated) one repair call. A part
 // that still has gaps throws instead of being saved, so nothing is ever dropped silently.
 export async function translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail }) {
+  if (client.deepl) return deeplPart({ d: client.deepl, src, plan, k });
   const calls = [];
   // Every error carries the usage of the calls made so far (a decline on the repair request included).
   const call = user => callModel(client, cfg, user).then(r => { calls.push(r); return r; }, e => { e.calls = [...calls, ...(e.calls ?? [])]; throw e; });
@@ -451,6 +463,8 @@ async function source(env, entry, fetchText) {
   return src;
 }
 
+const row0Declined = (row, cfg) => row?.status === 'declined' && cfg.engine !== 'claude';
+
 // ---------- routes ----------
 
 // Translations are locked behind cloud voice access: the same owner check as generated audio.
@@ -468,12 +482,14 @@ async function owner(request, env) {
 export async function mtlChapter(request, env, entry, { prevId, nextId }) {
   const a = await owner(request, env); if (!a.ok) return a.res;
   const done = await blobs(env).get(`mtl/${entry.id}/chapter.json`);
+  // A Claude decline doesn't apply once another engine translates.
+  if (row0Declined(await stateStore(env).get(entry.id), settings(env))) await stateStore(env).update(entry.id, { status: 'new', error: null });
   if (done) return json({ ...done, order: entry.order, prevId, nextId });
   const row = await stateStore(env).get(entry.id);
   return json({
     id: entry.id, order: entry.order, arc: entry.arc, title: entry.title, tocTitle: entry.title, sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     segments: [], stats: summarize([]), prevId, nextId,
-    mtl: { status: ['error', 'declined'].includes(row?.status) ? row.status : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null, configured: !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.MTL_PROVIDER === 'mock') },
+    mtl: { status: ['error', 'declined'].includes(row?.status) ? row.status : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null, configured: configured(env), engine: settings(env).engine },
   }, 202);
 }
 
@@ -497,7 +513,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   if (path === '/api/mtl/status') {
     const m = monthKey();
     return json({ month: m, usage: await state.usage(m), capUsd: cfg.capUsd, model: cfg.model, effort: cfg.effort,
-      configured: !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.MTL_PROVIDER === 'mock'), chapters: await state.all() });
+      engine: cfg.engine, configured: configured(env), chapters: await state.all() });
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {
@@ -517,8 +533,8 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     try {
       const client = makeClient(env);
       let row = await state.get(id);
-      if (restart || !row?.job) {
-        row = { job: `${MTL_PROMPT_VERSION}-${Date.now().toString(36)}`, status: 'running', parts: 0, done: 0, error: null, cost: 0 };
+      if (restart || !row?.job || !row.job.startsWith(jobPrefix(cfg) + '-')) {
+        row = { job: `${jobPrefix(cfg)}-${Date.now().toString(36)}`, status: 'running', parts: 0, done: 0, error: null, cost: 0 };
         await state.update(id, row);
       }
       const base = `mtl/${id}/${row.job}`;
@@ -534,7 +550,8 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       if (parts.length < plan.parts.length) {
         const k = parts.length;
         const m = monthKey(), used = await state.usage(m);
-        const estimate = 0.15 + (src.lines.slice(plan.parts[k].from, plan.parts[k].to).join('').length * 1.6 * (PRICES[cfg.model] ?? PRICES[DEFAULT_MODEL])[1]) / 1e6;
+        const partChars = src.lines.slice(plan.parts[k].from, plan.parts[k].to).join('').length;
+        const estimate = client.deepl ? deeplEstimate(client.deepl.key, partChars) : 0.15 + (partChars * 1.6 * (PRICES[cfg.model] ?? PRICES[DEFAULT_MODEL])[1]) / 1e6;
         if (used.usd + estimate > cfg.capUsd) {
           await state.update(id, { status: 'error', error: `Monthly translation budget reached ($${used.usd.toFixed(2)} of $${cfg.capUsd}).` });
           return json({ ...progress(await state.get(id)), status: 'quota', error: 'quota', usedUsd: +used.usd.toFixed(2), capUsd: cfg.capUsd }, 429);

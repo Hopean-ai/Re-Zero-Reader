@@ -317,3 +317,62 @@ test('comparison: alignment, speaker agreement, chrF', () => {
   assert.equal(para.metrics.speakerAgreement.comparedLines, 2);
   assert.ok(chrF('completely different words here', 'the morning sun rose') < 40);
 });
+
+// ---------- DeepL engine (stubbed DeepL; the text is made up) ----------
+function stubDeepL(log) {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body); log.push({ url: String(url), body, auth: init.headers.authorization });
+    if (String(url).endsWith('/v2/glossaries')) return new Response(JSON.stringify({ glossary_id: 'g-1' }));
+    return new Response(JSON.stringify({ translations: body.text.map(t => ({ text: t === '本当に？' ? '“Really?”' : `EN(${t})` })) }));
+  };
+  return () => { globalThis.fetch = real; };
+}
+
+test('DeepL engine: one line each, speech as [text], glossary, title, free key costs nothing', async () => {
+  const log = [], restore = stubDeepL(log);
+  try {
+    const cfg = settings({ DEEPL_API_KEY: 'k:fx' });
+    assert.equal(cfg.engine, 'deepl');
+    const kv = new Map();
+    const client = { deepl: { key: 'k:fx', base: 'https://api-free.deepl.com', kv: { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v) } } };
+    const src = { title: '第十章１　『朝』', lines: ['今日は晴《は》れだった。', '「本当に？」', '△▼△▼△▼△', '彼女は笑った。'] };
+    const part = await translatePart({ client, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
+    assert.deepEqual(part.lines, { 1: 'EN(今日は晴れだった。)', 2: '[Really?]', 3: '△▼△▼△▼△', 4: 'EN(彼女は笑った。)' });
+    assert.equal(part.title, 'EN(朝)');
+    assert.equal(part.usage.usd, 0);
+    assert.equal(log[0].url, 'https://api-free.deepl.com/v2/glossaries');
+    assert.equal(log[0].auth, 'DeepL-Auth-Key k:fx');
+    assert.match(log[0].body.entries, /^.+\t.+$/m);
+    const tr = log[1].body;
+    assert.deepEqual(tr.text, ['今日は晴れだった。', '本当に？', '彼女は笑った。']);
+    assert.equal(tr.glossary_id, 'g-1');
+    await translatePart({ client, cfg, arc: 10, src, plan: PLAN, k: 0, done: {}, terms: {} });
+    assert.equal(log.filter(x => x.url.endsWith('/v2/glossaries')).length, 1);   // glossary made once
+    const ch = await assemble({ id: 'mtl--a10-c1', arc: 10, jp: { num: 1 } }, src, [part]);
+    assert.deepEqual(ch.segments.map(x => x.type), ['narration', 'dialogue', 'break', 'narration']);
+    assert.equal(ch.segments[1].speaker, null);
+    assert.equal(ch.mtl.model, 'deepl');
+  } finally { restore(); }
+});
+
+test('API with only DEEPL_API_KEY: translates, and a chapter Claude declined becomes translatable', async () => {
+  const log = [], restore = stubDeepL(log);
+  try {
+    const { env, kv } = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx' });
+    const toc = kv.get('toc:v4:p3');
+    await call(env, '/api/mtl/status');                                     // creates the tables
+    const { stateStore } = await import('../shared/mtl.js');
+    await stateStore(env).update('mtl--a10-c2', { job: 'p1-old', status: 'declined', error: 'declined' });
+    let r = await call(env, '/api/chapter/mtl--a10-c2');
+    assert.equal(r.body.mtl.status, 'new');
+    assert.equal(r.body.mtl.engine, 'deepl');
+    for (let i = 0; i < 5 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    assert.equal(r.body.status, 'done');
+    kv.set('toc:v4:p3', toc);
+    r = await call(env, '/api/chapter/mtl--a10-c2');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.mtl.model, 'deepl');
+    assert.equal((await call(env, '/api/mtl/status')).body.engine, 'deepl');
+  } finally { restore(); }
+});
