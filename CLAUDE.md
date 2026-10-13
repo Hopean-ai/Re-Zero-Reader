@@ -12,5 +12,10 @@ D1 (`sync` table: synced settings), R2 (generated audio), Google Cloud TTS. See 
   Last write wins by `updatedAt`. Read/write them with `scripts/reader-api.mjs` (uses `REZERO_SYNC_CODE`),
   never by hand-hashing the code. Never print or commit a sync code.
 - **Preset cast**: `PRESET_CAST` in `public/js/presets.js`, applied by Voices → Cloud voices → Apply preset cast.
+- **Machine translation** (README Phase 6): chapters missing in English are translated from the Japanese web novel
+  (syosetu n2267be) by Claude Sonnet 5.5: `shared/syosetu.js` (gaps), `shared/mtl.js` (translation),
+  `shared/mtl-guide.js` (WCT style guide, regenerate with `node scripts/mtl-guide.mjs`). Needs the
+  `ANTHROPIC_API_KEY` Pages secret; owner-only. CLI `node scripts/mtl.mjs` (status / translate / eval against WCT);
+  offline tests `node scripts/mtl-test.mjs`. Eval output and `.r2/` hold chapter text: never commit them.
 - Voices: WaveNet by default (cheapest); avoid `en-US-Wavenet-B` (no Neural2 twin). Chirp 3: HD voices have no pitch.
 - Local dev: `node dev/server.mjs` (port 8787). Scratch files go in `.routine/` (gitignored).

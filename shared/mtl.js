@@ -1,0 +1,562 @@
+// Machine translation for chapters that have no English translation yet.
+//
+// shared/syosetu.js finds main-story episodes of the Japanese web novel (syosetu) that the English
+// reading list lacks and adds them to the TOC as kind 'mtl'. This module translates them with Claude
+// Sonnet, using the Witch Cult Translations style guide (shared/mtl-guide.js) as the house style.
+// A chapter is translated in parts of a few thousand Japanese characters so each request stays around
+// a minute; every part sees the chapter so far in English, the previous chapter's ending and the names
+// already chosen, so names, speaker labels and tone stay consistent.
+//
+//   GET  /api/chapter/mtl--…        the translated chapter, or 202 {mtl: {status, done, total}} (owner only)
+//   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only
+//   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
+//
+// Storage: blobs in R2 (env.AUDIO) under mtl/<id>/ — src.json (the Japanese lines), <job>/plan.json,
+// <job>/p<k>.json (translated lines), chapter.json (the finished chapter) — plus mtl/terms.json, the
+// names learned so far. Chapter state, locks and the monthly spend are in D1 (KV fallback for dev).
+// Translations are owner-only (like generated audio): they're for the owner's own reading.
+
+import Anthropic from '@anthropic-ai/sdk';
+import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
+import { PRESET_CAST } from '../public/js/presets.js';
+import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
+import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
+import { ownerId } from './audio.js';
+
+export const MTL_PROMPT_VERSION = 'p1';
+export const DEFAULT_MODEL = 'claude-sonnet-5-5';
+const FALLBACK_MODEL = 'claude-sonnet-5';     // used once if the main model declines a part
+const LOCK_MS = 4 * 60 * 1000;                 // one part (plus a repair call) takes about one to two minutes
+const DEFAULT_CAP_USD = 30;
+// USD per million tokens: [input, output]. Cache writes (5 min) are 1.25× input, cache reads 0.1×.
+const PRICES = {
+  'claude-sonnet-5-5': [2, 10], 'claude-sonnet-5': [2, 10], 'claude-sonnet-4-6': [3, 15],
+  'claude-opus-5-5': [4, 20], 'claude-opus-5': [5, 25], 'claude-opus-4-8': [5, 25], 'claude-haiku-5-5': [0.1, 0.5],
+};
+
+const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(data), {
+  status, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'private, no-store', ...extra },
+});
+const monthKey = () => new Date().toISOString().slice(0, 7);
+const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
+
+export function settings(env = {}) {
+  return {
+    model: env.MTL_MODEL || DEFAULT_MODEL,
+    effort: env.MTL_EFFORT || 'medium',
+    partChars: Math.max(1500, Math.min(12000, +(env.MTL_PART_CHARS ?? 4500))),
+    capUsd: +(env.MTL_MONTHLY_USD ?? DEFAULT_CAP_USD),
+  };
+}
+
+// ---------- the prompt ----------
+
+// Speaker labels the reader's voice cast already uses (presets.js), so lines get the right voices.
+const SPEAKERS = Object.keys(PRESET_CAST.cast).filter(n => !/unnamed|group of/i.test(n)).join(', ');
+
+export const RULES = `You translate chapters of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki from the original web version into English. The translation is read in a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. It fills a gap in the Witch Cult Translations (WCT) fan translation, so it should read as if WCT had translated it: follow the WCT style guide at the end of this prompt. Its glossary and character index are authoritative for names, terms, titles, honorifics and how each character speaks.
+
+Translate faithfully and completely. Keep every detail, image, joke, repetition and shift in tone; don't summarize, soften, censor or add anything. Re:Zero is often violent and grim: render it as written. Write natural, polished English prose, not literal machine translation, and keep Tappei's style: long winding narration broken by short punchy lines, ―― for interruptions and asides, … for trailing off, rhetorical repetition, and narration that slips into the point-of-view character's thoughts.
+
+# Input
+- Lines are numbered: [n] text. Each line is one paragraph of the original.
+- 「…」 is speech. 『…』 sets apart quotations, names and terms, and also marks speech that comes through another channel (a voice inside someone's head, telepathy, a voice heard from afar, remembered words).
+- 漢字《かな》 is ruby: a reading or gloss printed beside the text. A katakana ruby on a term is usually its real name (見えざる手《インビジブル・プロヴィデンス》 is Invisible Providence); use the glossary's English for it. When a ruby gives a different word than the base text (a pun or a double meaning), convey the sense the passage needs. A ruby made only of dots (言葉《・・》) marks emphasis: carry it through the wording.
+- This is the raw web text. The style guide's note about a preprocessing script that converts brackets does not apply.
+- Scene-break lines (△▼△▼△▼△, ※　※　※, ◇　◇　◇ and similar) are copied unchanged.
+
+# Output
+- Translate every line of <source> in order: exactly one output line per source line, starting with its number, as [n] English text. Never merge, split, skip, reorder or add lines, even when a line is a single word, a cry or a sound.
+- A speech line becomes Speaker: [text], as in WCT's posts:
+  [12] Emilia: [Then I'll go with you. That's settled.]
+  Quotes inside speech use double quotes: [34] Otto: [He said “leave it to me,” and then he vanished.]
+  A 『…』 line that is speech also gets Speaker: [text].
+  A paragraph that mixes narration and speech stays narration, with the spoken words in “double quotes”.
+- Speaker labels: the reader gives each label its own voice, so labels must be accurate and consistent.
+  Use the character's short name, as WCT does (usually the given name). When the character is in the speaker list below, use that exact spelling.
+  Work out who speaks from the narration around the line, who is present and who is being addressed, and from the speaker's voice: first-person pronoun, sentence endings and verbal tics (the character index lists many). In a back-and-forth between two people, lines alternate unless the text says otherwise.
+  When the narration has not yet identified a new speaker, use ???. When it only describes them, use that description (Man, Old Woman, Soldier, Merchant) until it names them.
+  Two people speaking together: A & B: [...]. More: A, B & C: [...]. A crowd: a plural label (Soldiers, Villagers, Everyone).
+- Narration is third person and past tense, following the style guide.
+- Plain text only. No Markdown, HTML, asterisks, underscores or other markup, because the text is read aloud: where the style guide asks for italics, underlining, bold or centering, just write the words.
+- No translator's notes, comments or explanations anywhere.
+- After the translation, list in <new_terms> each proper noun or special term in this part that is in neither the style guide's glossary nor the term list you were given (new characters, places, titles, techniques, items), one per line as Japanese => English. Leave it empty if there are none.
+
+Reply in exactly this shape (the <title> line only when asked to translate the chapter title):
+<title>English chapter title</title>
+<translation>
+[n] …
+</translation>
+<new_terms>
+Japanese => English
+</new_terms>
+
+# Speaker list
+Labels the reader already uses for recurring characters (exact spellings): ${SPEAKERS}.
+
+# WCT style guide
+`;
+
+export const SYSTEM_PROMPT = RULES + STYLE_GUIDE;
+
+// Split the chapter's lines into parts of roughly `target` characters, preferring to start a part at a
+// scene break. Parts are [from, to) ranges over the non-blank lines.
+export function planParts(lines, target = 4500, maxLines = 160) {
+  const total = lines.reduce((s, l) => s + l.length, 0);
+  const n = Math.max(1, Math.round(total / target));
+  const per = total / n;
+  const parts = [];
+  let from = 0, size = 0;
+  for (let i = 0; i < lines.length; i++) {
+    size += lines[i].length;
+    if (parts.length >= n - 1 || i === lines.length - 1) continue;
+    const next = lines[i + 1];
+    const atBreak = size >= per * 0.75 && isSeparator(next);
+    if (atBreak || size >= per || i + 1 - from >= maxLines) { parts.push({ from, to: i + 1 }); from = i + 1; size = 0; }
+  }
+  parts.push({ from, to: lines.length });
+  return parts;
+}
+
+const numbered = (lines, from, to) => lines.slice(from, to).map((l, k) => `[${from + k + 1}] ${l}`).join('\n');
+
+// Terms worth repeating to the model: those whose Japanese appears in this part.
+function relevantTerms(terms, text) {
+  return Object.entries(terms).filter(([jp]) => jp.length > 1 && text.includes(jp)).map(([jp, en]) => `${jp} => ${en}`);
+}
+
+export function partPrompt({ arc, src, plan, k, done, terms = {}, prevChapterTail = [] }) {
+  const { from, to } = plan.parts[k];
+  const sourceText = numbered(src.lines, from, to);
+  const sofar = [];
+  for (let i = 0; i < from; i++) if (done[i + 1] != null) sofar.push(`[${i + 1}] ${done[i + 1]}`);
+  const junction = [];
+  for (let i = Math.max(0, from - 10); i < from; i++) junction.push(`[${i + 1}] ${src.lines[i]}`);
+  const termLines = relevantTerms(terms, sourceText + src.title);
+  const out = [`Chapter: ${src.title} (Arc ${arc})`, `This is part ${k + 1} of ${plan.parts.length}.`];
+  if (termLines.length) out.push(`<terms>\nNames and terms already used in this translation; keep them:\n${termLines.join('\n')}\n</terms>`);
+  if (k === 0 && prevChapterTail.length) out.push(`<previous_chapter_end>\nThe end of the previous chapter in English, for context only:\n${prevChapterTail.join('\n')}\n</previous_chapter_end>`);
+  if (sofar.length) out.push(`<chapter_so_far>\nThis chapter so far in English (already done; for context and consistency only):\n${sofar.join('\n')}\n</chapter_so_far>`);
+  if (junction.length) out.push(`<previous_source_lines>\nThe Japanese of the lines just before this part (already translated above):\n${junction.join('\n')}\n</previous_source_lines>`);
+  out.push(`<source>\n${sourceText}\n</source>`);
+  out.push(k === 0
+    ? `Translate every line in <source>, lines ${from + 1} to ${to}. Also translate the chapter title (the words inside 『』 in the chapter heading) into <title>.`
+    : `Translate every line in <source>, lines ${from + 1} to ${to}.`);
+  return out.join('\n\n');
+}
+
+function repairPrompt({ arc, src, numbers, done }) {
+  const want = new Set(numbers);
+  const ctx = new Set();
+  for (const n of numbers) for (let d = -3; d <= 3; d++) if (n + d >= 1 && n + d <= src.lines.length && !want.has(n + d)) ctx.add(n + d);
+  const context = [...ctx].sort((a, b) => a - b).map(n => `[${n}] ${src.lines[n - 1]}${done[n] != null ? `\n[${n}] ${done[n]}` : ''}`);
+  return [`Chapter: ${src.title} (Arc ${arc})`,
+    `<context>\nNeighbouring lines, Japanese followed by the English already written (context only):\n${context.join('\n')}\n</context>`,
+    `<source>\n${numbers.map(n => `[${n}] ${src.lines[n - 1]}`).join('\n')}\n</source>`,
+    `These lines were missing from the translation or came back untranslated. Translate exactly these ${numbers.length} lines, one output line each, in the usual format.`].join('\n\n');
+}
+
+// ---------- reading the model's reply ----------
+
+export function parseReply(text) {
+  const title = (text.match(/<title>([\s\S]*?)<\/title>/) ?? [])[1]?.trim().replace(/^["“]|["”]$/g, '') || null;
+  const body = (text.match(/<translation>([\s\S]*?)(?:<\/translation>|$)/) ?? [, text])[1];
+  const lines = {};
+  let cur = null;
+  for (const raw of body.split('\n')) {
+    const l = raw.trim();
+    if (!l || /^<\/?\w+>$/.test(l) || /^```/.test(l)) continue;
+    const m = l.match(/^\[(\d+)\]\s*(.*)$/);
+    if (m) { cur = +m[1]; lines[cur] = lines[cur] != null ? `${lines[cur]} ${m[2].trim()}`.trim() : m[2].trim(); }
+    else if (cur != null) lines[cur] = `${lines[cur]} ${l}`.trim();
+  }
+  const terms = {};
+  for (const l of ((text.match(/<new_terms>([\s\S]*?)(?:<\/new_terms>|$)/) ?? [])[1] ?? '').split('\n')) {
+    const m = l.trim().replace(/^[-•]\s*/, '').match(/^(.+?)\s*(?:=>|→|=)\s*(.+)$/);
+    if (m && JP.test(m[1]) && !JP.test(m[2])) terms[m[1].trim()] = m[2].trim();
+  }
+  return { title, lines, terms };
+}
+
+// Line numbers in [from, to) that are missing or still contain Japanese (scene breaks are filled from the source).
+export function problems(src, from, to, lines) {
+  const bad = [];
+  for (let n = from + 1; n <= to; n++) {
+    if (isSeparator(src.lines[n - 1])) continue;
+    const t = lines[n];
+    if (t == null || !t.trim() || JP.test(t.replace(/《[^》]*》/g, ''))) bad.push(n);
+  }
+  return bad;
+}
+
+// ---------- calling the model ----------
+
+export function costOf(usage = {}, model = DEFAULT_MODEL) {
+  const [i, o] = PRICES[model] ?? PRICES[DEFAULT_MODEL];
+  return ((usage.input_tokens ?? 0) * i + (usage.cache_creation_input_tokens ?? 0) * i * 1.25 + (usage.cache_read_input_tokens ?? 0) * i * 0.1 + (usage.output_tokens ?? 0) * o) / 1e6;
+}
+
+// Mock model for offline tests: echoes each line in a clearly fake form, labelling speech lines.
+function mockReply(user) {
+  const src = (user.match(/<source>\n([\s\S]*?)\n<\/source>/) ?? [])[1] ?? '';
+  const out = src.split('\n').map(l => {
+    const m = l.match(/^\[(\d+)\] (.*)$/); if (!m) return '';
+    if (isSeparator(m[2])) return `[${m[1]}] ${m[2]}`;
+    return /^[「『]/.test(m[2]) ? `[${m[1]}] Mock Speaker: [Mock speech, line ${m[1]}.]` : `[${m[1]}] Mock narration, line ${m[1]}.`;
+  }).filter(Boolean);
+  return { text: `${/chapter title/.test(user) ? '<title>Mock Title</title>\n' : ''}<translation>\n${out.join('\n')}\n</translation>\n<new_terms>\n</new_terms>`,
+    usage: [{ usage: { input_tokens: Math.round(user.length / 2), output_tokens: Math.round(out.join('\n').length / 4) }, model: 'mock' }], model: 'mock', stop: 'end_turn' };
+}
+
+export function makeClient(env) {
+  if (env.MTL_PROVIDER === 'mock') return { mock: true };
+  if (!env.ANTHROPIC_API_KEY && !env.ANTHROPIC_AUTH_TOKEN) throw Object.assign(new Error('Machine translation is not set up: the server has no ANTHROPIC_API_KEY.'), { status: 501 });
+  return new Anthropic({
+    apiKey: env.ANTHROPIC_API_KEY ?? null, authToken: env.ANTHROPIC_AUTH_TOKEN ?? null,
+    ...(env.ANTHROPIC_BASE_URL ? { baseURL: env.ANTHROPIC_BASE_URL } : {}),
+    timeout: 5 * 60 * 1000, maxRetries: 2,
+  });
+}
+
+async function callModel(client, { model, effort }, user) {
+  if (client.mock) return mockReply(user);
+  const request = {
+    model, max_tokens: 16000,
+    output_config: { effort },
+    system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+    messages: [{ role: 'user', content: user }],
+  };
+  // Server-side fallback covers some refusal categories on the main model; a decline it doesn't cover
+  // (fiction this violent can trip the general classifier) is retried once on the previous Sonnet.
+  let res = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+  const usage = [{ usage: res.usage, model: res.model }];
+  if (res.stop_reason === 'refusal' && model !== FALLBACK_MODEL) {
+    res = await client.messages.create({ ...request, model: FALLBACK_MODEL });
+    usage.push({ usage: res.usage, model: res.model });
+  }
+  if (res.stop_reason === 'refusal') throw Object.assign(new Error(`The model declined to translate this part (${res.stop_details?.category ?? 'no category'}).`), { status: 502 });
+  const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  return { text, usage, model: res.model, stop: res.stop_reason };
+}
+
+const ZERO = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, usd: 0, calls: 0 });
+// Token and dollar totals over model calls (each call lists one usage entry per model that ran).
+function addUp(calls) {
+  const t = ZERO();
+  for (const c of calls) for (const { usage = {}, model } of c.usage) {
+    t.input += usage.input_tokens ?? 0; t.output += usage.output_tokens ?? 0;
+    t.cacheRead += usage.cache_read_input_tokens ?? 0; t.cacheWrite += usage.cache_creation_input_tokens ?? 0;
+    t.usd += costOf(usage, PRICES[model] ? model : DEFAULT_MODEL); t.calls++;
+  }
+  t.usd = +t.usd.toFixed(5);
+  return t;
+}
+
+// Translate part k: one call, then (only if lines are missing or untranslated) one repair call. A part
+// that still has gaps throws instead of being saved, so nothing is ever dropped silently.
+export async function translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail }) {
+  const { from, to } = plan.parts[k];
+  const calls = [];
+  let r = await callModel(client, cfg, partPrompt({ arc, src, plan, k, done, terms, prevChapterTail }));
+  calls.push(r);
+  if (r.stop === 'max_tokens') throw Object.assign(new Error(`part ${k + 1} was too long for one reply`), { status: 502, tooLong: true, calls });
+  let got = parseReply(r.text);
+  // A reply that numbered this part's lines from 1 instead of keeping the source numbers: map by order.
+  const expected = to - from, keys = Object.keys(got.lines).map(Number).sort((a, b) => a - b);
+  if (from > 0 && keys.length === expected && keys[0] === 1 && keys.at(-1) === expected) got = { ...got, lines: Object.fromEntries(keys.map(n => [n + from, got.lines[n]])) };
+  const lines = { ...got.lines };
+  const newTerms = { ...got.terms };
+  let bad = problems(src, from, to, lines);
+  if (bad.length) {
+    const all = { ...done, ...lines };
+    r = await callModel(client, cfg, repairPrompt({ arc, src, numbers: bad, done: all }));
+    calls.push(r);
+    const fix = parseReply(r.text);
+    for (const n of bad) if (fix.lines[n] != null) lines[n] = fix.lines[n];
+    Object.assign(newTerms, fix.terms);
+    bad = problems(src, from, to, lines);
+    if (bad.length) throw Object.assign(new Error(`part ${k + 1}: lines ${bad.slice(0, 8).join(', ')}${bad.length > 8 ? '…' : ''} could not be translated`), { status: 502, calls });
+  }
+  const out = {};
+  for (let n = from + 1; n <= to; n++) out[n] = isSeparator(src.lines[n - 1]) ? src.lines[n - 1] : lines[n];
+  return { k, lines: out, title: got.title, terms: newTerms, usage: addUp(calls), model: calls[0].model };
+}
+
+// ---------- assembling a chapter ----------
+
+export function mtlHeading(entry, enTitle) {
+  const info = entry.jp ?? {};
+  const kind = info.num != null ? `Chapter ${info.num}` : KIND_LABEL[info.piece] ?? 'Interlude';
+  return { title: `Arc ${entry.arc}, ${kind} – “${enTitle}”`, tocTitle: `${kind}: ${enTitle}` };
+}
+
+export async function assemble(entry, src, parts, meta = {}) {
+  const lines = {};
+  for (const p of parts) Object.assign(lines, p.lines);
+  const blocks = src.lines.map((l, i) => ({ tag: 'p', text: isSeparator(l) ? '※ ※ ※' : lines[i + 1] }));
+  const segments = blocksToSegments(blocks).map((s, i) => ({ ...s, i }));
+  const enTitle = parts.find(p => p.title)?.title || src.title.match(/『(.*)』/)?.[1] || src.title;
+  const { title, tocTitle } = mtlHeading(entry, enTitle);
+  const usage = ZERO();
+  for (const p of parts) for (const k of Object.keys(usage)) usage[k] += p.usage?.[k] ?? 0;
+  usage.usd = +usage.usd.toFixed(4);
+  return {
+    id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle,
+    sourceUrl: entry.url, host: entry.host, kind: 'mtl',
+    sourceModified: null, fetchedAt: new Date().toISOString(),
+    mtl: { model: parts[0]?.model ?? null, promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...meta },
+    contentHash: await contentHash(segments),
+    stats: summarize(segments),
+    segments,
+  };
+}
+
+// ---------- storage ----------
+
+// JSON blobs: R2 when bound, else the KV-like cache (local dev).
+export function blobs(env) {
+  if (env.AUDIO) return {
+    async get(k) { const o = await env.AUDIO.get(k); return o ? JSON.parse(await o.text()) : null; },
+    async put(k, v) { await env.AUDIO.put(k, JSON.stringify(v), { httpMetadata: { contentType: 'application/json' } }); },
+  };
+  const kv = env.STATE ?? env.CACHE;
+  if (!kv) throw Object.assign(new Error('No storage configured for translations (R2 binding AUDIO).'), { status: 501 });
+  return {
+    async get(k) { const raw = await kv.get('blob:' + k); return raw ? JSON.parse(raw) : null; },
+    async put(k, v) { await kv.put('blob:' + k, JSON.stringify(v)); },
+  };
+}
+
+const COLS = ['job', 'status', 'title', 'parts', 'done', 'error', 'cost'];
+// Per-chapter state, locks and the monthly spend: D1 when bound, else the KV-like cache (single process).
+export function stateStore(env) {
+  if (env.DB) {
+    const db = env.DB;
+    let ready = false;
+    const init = async () => {
+      if (ready) return;
+      await db.prepare(`CREATE TABLE IF NOT EXISTS mtl_chapters (id TEXT PRIMARY KEY, job TEXT, status TEXT NOT NULL DEFAULT 'new', title TEXT,
+        parts INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, error TEXT, cost REAL NOT NULL DEFAULT 0,
+        lock_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`).run();
+      await db.prepare('CREATE TABLE IF NOT EXISTS mtl_usage (month TEXT PRIMARY KEY, usd REAL NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0)').run();
+      ready = true;
+    };
+    return {
+      async get(id) { await init(); return await db.prepare('SELECT * FROM mtl_chapters WHERE id = ?').bind(id).first(); },
+      async all() { await init(); return (await db.prepare('SELECT id, job, status, title, parts, done, error, cost, updated_at FROM mtl_chapters ORDER BY id').all()).results; },
+      async update(id, patch) {
+        await init();
+        const keys = Object.keys(patch).filter(k => COLS.includes(k));
+        await db.prepare('INSERT OR IGNORE INTO mtl_chapters (id, updated_at) VALUES (?, ?)').bind(id, Date.now()).run();
+        if (keys.length) await db.prepare(`UPDATE mtl_chapters SET ${keys.map(k => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).bind(...keys.map(k => patch[k] ?? null), Date.now(), id).run();
+      },
+      async lock(id) {
+        await init();
+        const now = Date.now();
+        await db.prepare('INSERT OR IGNORE INTO mtl_chapters (id, updated_at) VALUES (?, ?)').bind(id, now).run();
+        const r = await db.prepare('UPDATE mtl_chapters SET lock_until = ? WHERE id = ? AND lock_until < ?').bind(now + LOCK_MS, id, now).run();
+        return (r.meta?.changes ?? 0) === 1;
+      },
+      async unlock(id) { await init(); await db.prepare('UPDATE mtl_chapters SET lock_until = 0 WHERE id = ?').bind(id).run(); },
+      async usage(m) { await init(); return await db.prepare('SELECT usd, input, output, calls FROM mtl_usage WHERE month = ?').bind(m).first() ?? { usd: 0, input: 0, output: 0, calls: 0 }; },
+      async addUsage(m, u) {
+        await init();
+        await db.prepare(`INSERT INTO mtl_usage (month, usd, input, output, calls) VALUES (?, ?, ?, ?, ?) ON CONFLICT (month) DO UPDATE SET
+          usd = usd + excluded.usd, input = input + excluded.input, output = output + excluded.output, calls = calls + excluded.calls`).bind(m, u.usd, u.input + u.cacheRead + u.cacheWrite, u.output, u.calls).run();
+      },
+    };
+  }
+  const kv = env.STATE ?? env.CACHE;
+  const mem = stateStore.mem ??= new Map();
+  const read = async () => JSON.parse((kv && await kv.get('mtl:state')) || '{}');
+  const write = async s => kv?.put('mtl:state', JSON.stringify(s), { expirationTtl: 400 * 24 * 3600 });
+  return {
+    async get(id) { return (await read())[id] ?? null; },
+    async all() { return Object.entries(await read()).map(([id, r]) => ({ id, ...r })); },
+    async update(id, patch) { const s = await read(); s[id] = { ...s[id], ...Object.fromEntries(Object.entries(patch).filter(([k]) => COLS.includes(k))), updated_at: Date.now() }; await write(s); },
+    async lock(id) { const now = Date.now(); if ((mem.get(id) ?? 0) > now) return false; mem.set(id, now + LOCK_MS); return true; },
+    async unlock(id) { mem.delete(id); },
+    async usage(m) { return JSON.parse((kv && await kv.get('mtl:usage:' + m)) || 'null') ?? { usd: 0, input: 0, output: 0, calls: 0 }; },
+    async addUsage(m, u) {
+      const cur = await this.usage(m);
+      const next = { usd: cur.usd + u.usd, input: cur.input + u.input + u.cacheRead + u.cacheWrite, output: cur.output + u.output, calls: cur.calls + u.calls };
+      await kv?.put('mtl:usage:' + m, JSON.stringify(next), { expirationTtl: 400 * 24 * 3600 });
+    },
+  };
+}
+
+// English titles of finished chapters, for the TOC.
+export async function mtlTitles(env) {
+  try { return Object.fromEntries((await stateStore(env).all()).filter(r => r.status === 'done' && r.title).map(r => [r.id, r.title])); }
+  catch { return {}; }
+}
+
+// The syosetu episode list. The Narou API gives the episode count; each index page (100 episodes) is
+// cached under a key that includes how many episodes it should hold, so only the last page is refetched
+// when a new episode appears.
+export async function loadJpIndex(env, fetchText) {
+  const kv = env.CACHE;
+  let total = null, first = null;
+  try { total = JSON.parse(await fetchText(NAROU_API, 'application/json')).find(x => x.general_all_no)?.general_all_no ?? null; } catch { /* use the pager */ }
+  if (!total) { first = parseIndexPage(await fetchText(indexPageUrl(1))); total = first.lastPage * PER_PAGE; }
+  const pages = Math.ceil(total / PER_PAGE);
+  const out = [];
+  for (let p = 1; p <= pages; p++) {
+    const expect = p < pages ? PER_PAGE : total - PER_PAGE * (pages - 1);
+    const key = `jpidx:v1:p${p}:${expect}`;
+    let eps = kv ? JSON.parse((await kv.get(key)) || 'null') : null;
+    if (!eps) {
+      eps = (p === 1 && first ? first : parseIndexPage(await fetchText(indexPageUrl(p)))).episodes;
+      if (kv && eps.length === expect) await kv.put(key, JSON.stringify(eps), { expirationTtl: 30 * 24 * 3600 });
+    }
+    out.push(...eps);
+  }
+  return out;
+}
+
+// The Japanese text of an episode, fetched once and kept.
+async function source(env, entry, fetchText) {
+  const store = blobs(env);
+  const key = `mtl/${entry.id}/src.json`;
+  let src = await store.get(key);
+  if (src) return src;
+  const ep = parseEpisode(await fetchText(entry.url));
+  const norm = s => (s ?? '').normalize('NFKC').replace(/\s+/g, '');
+  if (!ep.lines.length) throw Object.assign(new Error(`no text found at ${entry.url}`), { status: 502 });
+  if (entry.jp?.title && norm(ep.title) !== norm(entry.jp.title)) throw Object.assign(new Error(`${entry.url} now holds “${ep.title}”, not “${entry.jp.title}”; the episode list changed, try again in a few hours`), { status: 409 });
+  src = { episode: entry.jp?.episode ?? null, url: entry.url, title: ep.title, lines: ep.lines.filter(Boolean), fetchedAt: new Date().toISOString() };
+  await store.put(key, src);
+  return src;
+}
+
+// ---------- routes ----------
+
+async function owner(request, env) {
+  const owners = (env.OWNER_NS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  const code = request.headers.get('x-sync-code');
+  const id = code ? await ownerId(code) : null;
+  if (!owners.length) {
+    if (env.ALLOW_OPEN_MTL === '1' || env.ALLOW_OPEN_AUDIO === '1') return { ok: true, id: id ?? 'open' };
+    return { ok: false, res: json({ error: 'Machine translation is locked. Set OWNER_NS (see Voices → Cloud voices → owner id).', code: 'locked' }, 403) };
+  }
+  if (!id) return { ok: false, res: json({ error: 'Machine-translated chapters need sync turned on (Settings → Sync between devices).', code: 'nosync' }, 403) };
+  if (!owners.includes(id)) return { ok: false, res: json({ error: 'This sync code is not allowed to use machine translation.', code: 'forbidden' }, 403) };
+  return { ok: true, id };
+}
+
+// GET /api/chapter/<mtl id>: the finished chapter, or its progress (202) while it isn't done.
+export async function mtlChapter(request, env, entry, { prevId, nextId }) {
+  const a = await owner(request, env); if (!a.ok) return a.res;
+  const done = await blobs(env).get(`mtl/${entry.id}/chapter.json`);
+  if (done) return json({ ...done, order: entry.order, prevId, nextId });
+  const row = await stateStore(env).get(entry.id);
+  return json({
+    id: entry.id, order: entry.order, arc: entry.arc, title: entry.title, tocTitle: entry.title, sourceUrl: entry.url, host: entry.host, kind: 'mtl',
+    segments: [], stats: summarize([]), prevId, nextId,
+    mtl: { status: row?.status === 'error' ? 'error' : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null, configured: !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.MTL_PROVIDER === 'mock') },
+  }, 202);
+}
+
+export async function handleMtl(request, env, url, { getToc, loadChapter, fetchText, onDone }) {
+  const path = url.pathname.replace(/\/+$/, '');
+  const a = await owner(request, env); if (!a.ok) return a.res;
+  const cfg = settings(env);
+  const state = stateStore(env);
+
+  if (path === '/api/mtl/status') {
+    const m = monthKey();
+    return json({ month: m, usage: await state.usage(m), capUsd: cfg.capUsd, model: cfg.model, effort: cfg.effort,
+      configured: !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.MTL_PROVIDER === 'mock'), chapters: await state.all() });
+  }
+
+  if (path === '/api/mtl/translate' && request.method === 'POST') {
+    const { id, restart = false } = await request.json();
+    const { value: toc } = await getToc();
+    const idx = toc.chapters.findIndex(c => c.id === id);
+    const entry = toc.chapters[idx];
+    if (!entry || entry.kind !== 'mtl') return json({ error: `not a machine-translation chapter: ${id}` }, 404);
+    const store = blobs(env);
+    const progress = row => ({ id, status: row?.status ?? 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null });
+    if (!restart) {
+      // Finished, unless a newer job (Translate again) is still running: then keep going with that one.
+      const row = await state.get(id), finished = await store.get(`mtl/${id}/chapter.json`);
+      if (finished && (!row?.job || row.status === 'done' || finished.mtl?.job === row.job)) return json({ ...progress(row), status: 'done' });
+    }
+    if (!(await state.lock(id))) return json({ ...progress(await state.get(id)), status: 'busy', retryAfter: 15 });
+    try {
+      const client = makeClient(env);
+      let row = await state.get(id);
+      if (restart || !row?.job) {
+        row = { job: `${MTL_PROMPT_VERSION}-${Date.now().toString(36)}`, status: 'running', parts: 0, done: 0, error: null, cost: 0 };
+        await state.update(id, row);
+      }
+      const base = `mtl/${id}/${row.job}`;
+      const src = await source(env, entry, fetchText);
+      let plan = await store.get(`${base}/plan.json`);
+      if (!plan) {
+        plan = { parts: planParts(src.lines, cfg.partChars), terms: {}, createdAt: Date.now() };
+        await store.put(`${base}/plan.json`, plan);
+        await state.update(id, { parts: plan.parts.length, status: 'running' });
+      }
+      const parts = [];
+      for (let k = 0; k < plan.parts.length; k++) { const p = await store.get(`${base}/p${k}.json`); if (!p) break; parts.push(p); }
+      if (parts.length < plan.parts.length) {
+        const k = parts.length;
+        const m = monthKey(), used = await state.usage(m);
+        const estimate = 0.15 + (src.lines.slice(plan.parts[k].from, plan.parts[k].to).join('').length * 1.6 * (PRICES[cfg.model] ?? PRICES[DEFAULT_MODEL])[1]) / 1e6;
+        if (used.usd + estimate > cfg.capUsd) {
+          await state.update(id, { status: 'error', error: `Monthly translation budget reached ($${used.usd.toFixed(2)} of $${cfg.capUsd}).` });
+          return json({ ...progress(await state.get(id)), status: 'quota', error: 'quota', usedUsd: +used.usd.toFixed(2), capUsd: cfg.capUsd }, 429);
+        }
+        const done = {};
+        for (const p of parts) Object.assign(done, p.lines);
+        const terms = { ...(await store.get('mtl/terms.json') ?? {}), ...plan.terms };
+        let prevChapterTail = [];
+        if (k === 0 && toc.chapters[idx - 1]) {
+          try {
+            const prev = await loadChapter(toc.chapters[idx - 1].id, request);
+            prevChapterTail = (prev.segments ?? []).filter(s => s.type !== 'break').slice(-30).map(s => s.type === 'dialogue' ? `${s.speaker ?? '(unnamed)'}: [${s.text}]` : s.text);
+          } catch { /* previous chapter not available (e.g. not translated yet): no context */ }
+        }
+        let part;
+        try {
+          part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail });
+        } catch (e) {
+          if (e.calls) { const u = addUp(e.calls); await state.addUsage(m, u); await state.update(id, { cost: (row.cost ?? 0) + u.usd }); row.cost = (row.cost ?? 0) + u.usd; }
+          if (e.tooLong && plan.parts[k].to - plan.parts[k].from > 8) {
+            // Split the part in two and let the next request translate the first half.
+            const { from, to } = plan.parts[k], mid = from + Math.floor((to - from) / 2);
+            plan.parts.splice(k, 1, { from, to: mid }, { from: mid, to });
+            await store.put(`${base}/plan.json`, plan);
+            await state.update(id, { parts: plan.parts.length, error: null });
+            return json(progress(await state.get(id)));
+          }
+          throw e;
+        }
+        await store.put(`${base}/p${k}.json`, { ...part, at: new Date().toISOString() });
+        parts.push(part);
+        plan.terms = { ...plan.terms, ...part.terms };
+        await store.put(`${base}/plan.json`, plan);
+        await state.addUsage(m, part.usage);
+        row.cost = (row.cost ?? 0) + part.usage.usd;
+        await state.update(id, { done: parts.length, cost: row.cost, error: null, status: 'running' });
+      }
+      if (parts.length === plan.parts.length) {
+        const chapter = await assemble(entry, src, parts, { job: row.job, costUsd: +(row.cost ?? 0).toFixed(4) });
+        await store.put(`mtl/${id}/chapter.json`, chapter);
+        await store.put('mtl/terms.json', { ...(await store.get('mtl/terms.json') ?? {}), ...plan.terms });
+        await state.update(id, { status: 'done', title: chapter.mtl.enTitle, done: parts.length, error: null });
+        await onDone?.(id);
+        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle });
+      }
+      return json(progress(await state.get(id)));
+    } catch (e) {
+      await state.update(id, { status: 'error', error: String(e.message ?? e).slice(0, 300) });
+      return json({ ...progress(await state.get(id)), status: 'error', error: String(e.message ?? e) }, e.status ?? 502);
+    } finally {
+      await state.unlock(id);
+    }
+  }
+
+  return json({ error: 'not found' }, 404);
+}

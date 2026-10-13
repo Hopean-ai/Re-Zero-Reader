@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-12.1';
+export const APP_VERSION = '2026-10-13.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -33,14 +33,15 @@ let cloudVoices = null, cloudUsage = null, quotaHit = false, cloudStatus = null,
 const chapterCache = new Map();
 
 // ---------- data ----------
-async function getJSON(url) {
-  const r = await fetch(url);
+async function getJSON(url, headers) {
+  const r = await fetch(url, headers ? { headers } : undefined);
   const j = await r.json();
-  if (!r.ok || j.error) throw new Error(j.error || r.statusText);
+  if (!r.ok || j.error) throw Object.assign(new Error(j.error || r.statusText), { info: j, status: r.status });
   return j;
 }
+// The sync code goes along so machine-translated chapters (owner-only) load; other chapters ignore it.
 async function getChapter(id) {
-  if (!chapterCache.has(id)) chapterCache.set(id, getJSON(`${API}/chapter/${encodeURIComponent(id)}`).catch(e => { chapterCache.delete(id); throw e; }));
+  if (!chapterCache.has(id)) chapterCache.set(id, getJSON(`${API}/chapter/${encodeURIComponent(id)}`, sync.code ? { 'x-sync-code': sync.code } : undefined).catch(e => { chapterCache.delete(id); throw e; }));
   return chapterCache.get(id);
 }
 const saveSettings = () => store.save('settings', settings);
@@ -212,7 +213,7 @@ const cloud = new CloudPlayer({
   onBuffering: on => { document.body.classList.toggle('buffering', on); if (on) $('#lineInfo').textContent = 'Preparing audio…'; else $('#lineInfo').textContent = `Line ${Math.max(cloud.pos, 0)} of ${items.length - 1}`; },
   onStatus: st => { cloudStatus = st; renderCloudStatus(); },
   onUsage: u => { cloudUsage = u; if ($('#dlgVoices').open) renderMeter(); },
-  onNearEnd: () => { if (chapter?.nextId) getChapter(chapter.nextId).then(ch => cloud.prefetchChapter(ch)).catch(() => {}); },
+  onNearEnd: () => { if (chapter?.nextId) getChapter(chapter.nextId).then(ch => { if (!isPending(ch)) cloud.prefetchChapter(ch); }).catch(() => {}); },
   onFallback: e => {
     if (e.info?.error === 'quota') { quotaHit = true; if ($('#dlgVoices').open) renderMeter(); }
     // Device voices can't play (or play silently) while the app is in the background; stay paused instead.
@@ -234,7 +235,11 @@ const reader = {
   set items(v) { deviceReader.items = v; cloud.items = v; },
   set rate(v) { deviceReader.rate = v; cloud.rate = v; },
   load(it, pos) { deviceReader.load(it, pos); cloud.load(it, pos, chapter); },
-  play(p) { (cloudOn() ? deviceReader : cloud).stop(); active().play(p); },
+  play(p) {
+    // A chapter still being machine-translated starts playing once it's ready (instead of ending at once).
+    if (isPending(chapter)) { if (mtlWaiting) mtlWaiting.autoplay = true; toast('This chapter is still being translated. It will start when it’s ready.', { ms: 3500 }); return; }
+    (cloudOn() ? deviceReader : cloud).stop(); active().play(p);
+  },
   pause() { deviceReader.pause(); cloud.pause(); },
   stop() { deviceReader.stop(); cloud.stop(); },
   toggle() { this.playing ? this.pause() : this.play(); },
@@ -259,13 +264,20 @@ function render() {
     else if (s.type === 'dialogue') frag.push(`<p class="d" data-p="${p}" style="--c:${s.speaker ? speakerColor(canonical(s.speaker)) : 'var(--muted)'}">${s.speaker ? `<span class="who">${esc(s.speaker)}</span>` : ''}${esc(s.text)}</p>`);
     else frag.push(`<p data-p="${p}">${esc(s.text)}</p>`);
   });
-  frag.push(`<div class="endnav">
-    <button class="btn" data-go="${esc(chapter.prevId ?? '')}" ${chapter.prevId ? '' : 'disabled'}>‹ Previous</button>
-    <button class="btn primary" data-go="${esc(chapter.nextId ?? '')}" ${chapter.nextId ? '' : 'disabled'}>Next chapter ›</button></div>
-    <p class="note" style="text-align:center">Translation: <a href="${esc(chapter.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(chapter.host)}</a></p>`);
+  const link = text => `<a href="${esc(chapter.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(text)}</a>`;
+  frag.push(`${endNav()}
+    <p class="note" style="text-align:center">${chapter.kind === 'mtl'
+    ? `Machine translation by Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''} of the Japanese web novel (${link('ncode.syosetu.com')}), following the Witch Cult Translations style guide. <button class="small" id="mtlRedo">Translate again</button>`
+    : `Translation: ${link(chapter.host)}`}</p>`);
   root.innerHTML = frag.join('');
   elByPos = [...root.querySelectorAll('[data-p]')];
-  $('#hdrArc').textContent = chapter.arc ? `Arc ${chapter.arc}` : 'Re:Zero';
+  renderHeader();
+}
+const endNav = () => `<div class="endnav">
+    <button class="btn" data-go="${esc(chapter.prevId ?? '')}" ${chapter.prevId ? '' : 'disabled'}>‹ Previous</button>
+    <button class="btn primary" data-go="${esc(chapter.nextId ?? '')}" ${chapter.nextId ? '' : 'disabled'}>Next chapter ›</button></div>`;
+function renderHeader() {
+  $('#hdrArc').textContent = chapter.arc ? `Arc ${chapter.arc}${chapter.kind === 'mtl' ? ' · machine translation' : ''}` : 'Re:Zero';
   $('#hdrTitle').textContent = chapter.tocTitle || chapter.title;
   $('#btnPrevCh').disabled = !chapter.prevId;
   $('#btnNextCh').disabled = !chapter.nextId;
@@ -303,20 +315,29 @@ function onIndex(p) {
     store.save('progress', progress);
     sync.touch('progress');
   }, 600);
-  if (chapter.nextId && p > items.length * 0.7) getChapter(chapter.nextId).catch(() => {});
+  if (chapter.nextId && p > items.length * 0.7) prefetchNext();
 }
 
+let navSeq = 0;                              // the latest openChapter wins when loads overlap
 async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   const wasPlaying = reader.playing;
+  const nav = ++navSeq;
   reader.stop();
+  mtlWaiting = null;
   $('#reader').innerHTML = '<p class="hint">Loading chapter…</p>';
   try {
-    chapter = await getChapter(id);
+    const ch = await getChapter(id);
+    if (nav !== navSeq) return;
+    chapter = ch;
   } catch (e) {
+    if (nav !== navSeq) return;
+    // A machine-translated chapter that now has a real translation: continue there.
+    if (e.info?.replacedBy) { toast('This chapter now has an English translation by a translator'); return openChapter(e.info.replacedBy, -1, { autoplay: autoplay || wasPlaying }); }
     $('#reader').innerHTML = `<p class="hint">Couldn't load this chapter: ${esc(e.message)}<br><br><button class="btn" id="retry">Try again</button></p>`;
     $('#retry').onclick = () => openChapter(id, segI, { autoplay });
     return;
   }
+  if (isPending(chapter)) return openPending(id, autoplay || wasPlaying);
   items = buildItems(chapter);
   render();
   let pos = items.findIndex(s => s.i === segI);
@@ -335,6 +356,96 @@ function onChapterEnd() {
   else toast('End of chapter');
 }
 
+// ---------- machine-translated chapters ----------
+// Chapters with no English translation are translated from the Japanese web novel by Claude on the
+// server, a part at a time. Opening one (or reaching 70% of the chapter before it) starts the job;
+// the reader shows progress and starts playing when it's ready if playback was on.
+const mtlJobs = new Map();                   // id → running translation
+const mtlFailed = new Map();                 // id → time of the last failure (no automatic retry for 10 min)
+let mtlWaiting = null;                       // {id, autoplay} while the open chapter is still being translated
+const isPending = ch => ch?.kind === 'mtl' && !ch.segments?.length;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const mtlCanStart = (id, ch) => sync.enabled && ch?.mtl?.configured !== false && !mtlJobs.has(id) && Date.now() - (mtlFailed.get(id) ?? 0) > 600_000;
+
+function mtlTranslate(id, { restart = false } = {}) {
+  if (mtlJobs.has(id)) return mtlJobs.get(id);
+  const job = (async () => {
+    let fails = 0, serverFails = 0;
+    for (;;) {
+      let r, j;
+      try {
+        r = await fetch(`${API}/mtl/translate`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-code': sync.code ?? '' }, body: JSON.stringify({ id, restart }) });
+        j = await r.json();
+      } catch (e) {                          // network dropped (app sent to the background, etc.)
+        if (++fails > 3) throw e;
+        await sleep(4000 * fails); continue;
+      }
+      fails = 0;
+      if (j.status === 'busy') { mtlShow(id, j); await sleep((j.retryAfter ?? 15) * 1000); continue; }
+      restart = false;
+      if (j.status === 'done') { chapterCache.delete(id); mtlShow(id, j); return j; }
+      // Server-side hiccups (a failed fetch of the Japanese page, an unusable model reply) get two more tries.
+      if (r.status >= 500 && r.status !== 501 && ++serverFails <= 2) { mtlShow(id, { ...j, status: 'running', error: null }); await sleep(8000 * serverFails); continue; }
+      if (!r.ok) throw Object.assign(new Error(j.error === 'quota' ? `This month's translation budget is used up ($${j.usedUsd} of $${j.capUsd}).` : j.error || r.statusText), { info: j });
+      serverFails = 0;
+      mtlShow(id, j);
+    }
+  })();
+  mtlJobs.set(id, job);
+  job.then(() => mtlFailed.delete(id), e => { mtlFailed.set(id, Date.now()); mtlShow(id, { status: 'error', error: e.message }); })
+    .finally(() => mtlJobs.delete(id));
+  return job;
+}
+// Progress for the chapter on screen; a finished translation opens (and plays, if asked to).
+function mtlShow(id, j) {
+  if (chapter?.id !== id || !isPending(chapter)) return;
+  chapter.mtl = { ...chapter.mtl, ...j };
+  if (j.status === 'done') { const autoplay = mtlWaiting?.autoplay; openChapter(id, -1, { autoplay }); }
+  else renderPending();
+}
+function openPending(id, autoplay) {
+  mtlWaiting = { id, autoplay };
+  items = buildItems(chapter);
+  reader.load(items, 0);
+  elByPos = [];
+  renderPending();
+  onIndex(0);
+  markTocCurrent();
+  if (mtlCanStart(id, chapter)) mtlTranslate(id).catch(() => {});
+}
+function renderPending() {
+  const m = chapter.mtl ?? {}, total = m.total ?? 0, done = Math.min(m.done ?? 0, total);
+  let msg, retry = false;
+  if (!sync.enabled) msg = 'Machine-translated chapters need sync turned on: Settings → Sync between devices.';
+  else if (m.configured === false) msg = 'Machine translation isn’t set up on the server yet (it needs an ANTHROPIC_API_KEY secret).';
+  else if (m.status === 'error' || m.status === 'quota') { msg = `The translation stopped: ${m.error ?? 'unknown error'}`; retry = true; }
+  else if (m.status === 'busy') msg = `Another device is translating this chapter${total ? ` (part ${Math.min(done + 1, total)} of ${total})` : ''}…`;
+  else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}…` : 'Starting the translation…';
+  $('#reader').innerHTML = `<h1>${esc(chapter.tocTitle || chapter.title)}</h1>
+    <div class="mtl-wait">
+      <p>No English translation of this chapter exists yet, so it is being translated from the Japanese web novel by Claude, following the Witch Cult Translations style guide. Each part takes a minute or two; it's kept once done.</p>
+      <div class="meter-bar"><i style="width:${total ? Math.round(done / total * 100) : 0}%"></i></div>
+      <p class="note">${esc(msg)}</p>
+      ${retry ? '<div class="flex"><button class="btn" id="mtlRetry">Try again</button></div>' : ''}
+    </div>${endNav()}`;
+  renderHeader();
+}
+function prefetchNext() {
+  const id = chapter?.nextId; if (!id) return;
+  getChapter(id).then(ch => { if (isPending(ch) && mtlCanStart(id, ch)) mtlTranslate(id).catch(() => {}); }).catch(() => {});
+}
+$('#reader').addEventListener('click', e => {
+  if (e.target.id === 'mtlRetry') { mtlFailed.delete(chapter.id); chapter.mtl = { ...chapter.mtl, status: 'running', error: null }; renderPending(); mtlTranslate(chapter.id).catch(() => {}); }
+  if (e.target.id === 'mtlRedo') {
+    if (!confirm('Translate this chapter again with Claude? It costs roughly $0.30–0.60 and takes a few minutes; the current translation stays until the new one is done.')) return;
+    const id = chapter.id;
+    toast('Translating again… you can keep reading', { ms: 3000 });
+    mtlTranslate(id, { restart: true })
+      .then(() => { if (chapter?.id === id) toast('The new translation is ready', { action: 'Open it', onAction: () => openChapter(id), ms: 15000 }); })
+      .catch(err => toast(err.message, { ms: 5000 }));
+  }
+});
+
 // ---------- chapters sheet ----------
 function renderToc() {
   if (!toc) return;
@@ -342,7 +453,7 @@ function renderToc() {
   for (const c of toc.chapters) (arcs[c.arc] ??= []).push(c);
   $('#tocList').innerHTML = Object.entries(arcs).map(([a, list]) => `
     <details data-arc="${a}"><summary>Arc ${a}<span>${list.length}</span></summary>
-    ${list.map(c => `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.host !== 'witchculttranslation.com' ? `<small>${esc(c.host.split('.')[0])}</small>` : ''}</a>`).join('')}
+    ${list.map(c => `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.kind === 'mtl' ? '<small title="Machine translation by Claude from the Japanese web novel">MTL</small>' : c.host !== 'witchculttranslation.com' ? `<small>${esc(c.host.split('.')[0])}</small>` : ''}</a>`).join('')}
     </details>`).join('');
   markTocCurrent();
 }
@@ -707,8 +818,22 @@ function renderSettings() {
     <p class="note">iPhone Home Screen app with cloud voices: iOS freezes the app shortly after you pause with the phone locked, and Play on the lock screen then does nothing. With this on, silence keeps playing while paused (up to 30 minutes) so Play works; it resumes from the start of the line. Uses a little battery.</p>
     <p class="note">Tap any paragraph to jump there. Keyboard: Space play/pause, ← → line, Shift+← → chapter.</p>
     <div class="group-title">Sync between devices</div>
-    <div id="syncBox"></div>`;
-  renderSyncBox();
+    <div id="syncBox"></div>
+    <div class="group-title">Machine translation</div>
+    <div id="mtlBox"></div>`;
+  renderSyncBox(); renderMtlBox();
+}
+async function renderMtlBox() {
+  const box = $('#mtlBox'); if (!box) return;
+  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's translated from the Japanese web novel by Claude, following the Witch Cult Translations style guide, and kept for all your devices. When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Needs sync turned on.'}</p><p class="note" id="mtlUse"></p>`;
+  if (!sync.enabled) return;
+  try {
+    const j = await getJSON(`${API}/mtl/status`, { 'x-sync-code': sync.code });
+    const n = j.chapters.filter(c => c.status === 'done').length;
+    $('#mtlUse').textContent = j.configured
+      ? `This month: $${j.usage.usd.toFixed(2)} of the $${j.capUsd} budget. ${n} chapter${n === 1 ? '' : 's'} translated so far (${j.model}).`
+      : 'Not set up on the server yet: it needs an ANTHROPIC_API_KEY secret.';
+  } catch (e) { $('#mtlUse').textContent = e.message; }
 }
 const ago = t => { if (!t) return 'never'; const s = Math.round((Date.now() - t) / 1000); return s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : new Date(t).toLocaleString(); };
 function renderSyncBox() {
@@ -875,7 +1000,8 @@ function autoStart() {
   await sync.init(); // may deliver a newer position from another device into pendingRemote
   const fromOther = pendingRemote && (!progress || (pendingRemote.at ?? 0) > (progress.at ?? 0));
   if (fromOther) progress = pendingRemote;
-  const startId = progress?.chapterId && toc.chapters.some(c => c.id === progress.chapterId) ? progress.chapterId : toc.chapters[0].id;
+  // An MTL chapter missing from the list has been replaced by a real translation; openChapter follows it there.
+  const startId = progress?.chapterId && (toc.chapters.some(c => c.id === progress.chapterId) || /^mtl--/.test(progress.chapterId)) ? progress.chapterId : toc.chapters[0].id;
   await openChapter(startId, progress?.i ?? -1);
   if (fromOther && pendingRemote.device && pendingRemote.device !== deviceName()) toast(`Picked up from your ${pendingRemote.device}`);
   else if (progress) toast('Picked up where you left off');

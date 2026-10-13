@@ -4,10 +4,12 @@ import { handleApi } from '../../shared/api.js';
 export async function onRequest({ request, env }) {
   // Edge cache in front of KV: repeat requests within 5 min never reach the function logic.
   const cache = caches.default;
-  const cacheable = request.method === 'GET' && !/^\/api\/(state|sync|audio)/.test(new URL(request.url).pathname) && !new URL(request.url).searchParams.has('refresh');
+  const url = new URL(request.url);
+  // Machine-translated chapters are owner-only, so /api/chapter/mtl--… never comes from (or goes into) the shared cache.
+  const cacheable = request.method === 'GET' && !/^\/api\/(state|sync|audio|mtl|chapter\/mtl--)/.test(url.pathname) && !url.searchParams.has('refresh');
   const hit = cacheable && await cache.match(request);
   if (hit) return hit;
   const res = await handleApi(request, env);
-  if (cacheable && res.status === 200) await cache.put(request, res.clone());
+  if (cacheable && res.status === 200 && !/private|no-store/.test(res.headers.get('cache-control') ?? '')) await cache.put(request, res.clone());
   return res;
 }

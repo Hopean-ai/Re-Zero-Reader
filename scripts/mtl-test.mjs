@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+// Offline tests for the machine-translation pipeline: syosetu parsing, gap detection, part planning,
+// reply parsing and repair, chapter assembly, the API flow (mock model, no network) and the comparison
+// used by `scripts/mtl.mjs eval`. All text here is made up for the tests.
+//
+//   node scripts/mtl-test.mjs
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
+import { planParts, parseReply, problems, translatePart, assemble, costOf, settings } from '../shared/mtl.js';
+import { handleApi } from '../shared/api.js';
+import { align, chrF, compare } from './mtl-compare.mjs';
+
+test('kanji and full-width numbers', () => {
+  assert.equal(kanjiNumber('一'), 1);
+  assert.equal(kanjiNumber('十'), 10);
+  assert.equal(kanjiNumber('十一'), 11);
+  assert.equal(kanjiNumber('二十三'), 23);
+  assert.equal(kanjiNumber('３'), 3);
+  assert.equal(kanjiNumber('章'), null);
+});
+
+test('episode titles', () => {
+  assert.deepEqual(episodeInfo('第十章２７　『試しの題』'), { arc: 10, num: 27, sub: '試しの題' });
+  assert.deepEqual(episodeInfo('第三章８０　『試し』 ★'), { arc: 3, num: 80, sub: '試し' });
+  assert.equal(episodeInfo('第三章幕間　『試し』').kind, 'interlude');
+  assert.equal(episodeInfo('第三章断章　『試し』').kind, 'fragment');
+  assert.equal(episodeInfo('第三章番外編　『試し』').kind, 'extra');
+  assert.equal(episodeInfo('第八章終幕　『試し』').kind, 'curtain');
+  assert.equal(episodeInfo('第四章蛇足　『試し』').kind, 'appendix');
+  assert.deepEqual(episodeInfo('プロローグ　『始まり』', '第一章　『一日目』'), { arc: 1, kind: 'prologue', sub: '始まり' });
+  assert.equal(episodeInfo('リゼロＥＸ　『番外』'), null);
+  assert.equal(episodeInfo('番外編１上　『番外』'), null);
+});
+
+test('index page', () => {
+  const html = `<a href="/n2267be/?p=2">2</a><a href="/n2267be/?p=8">最後</a>
+    <div class="p-eplist__chapter-title">第一章　『一日目』</div>
+    <div class="p-eplist__sublist"><a href="/n2267be/1/" class="p-eplist__subtitle">
+      プロローグ　『始まり』
+    </a><div class="p-eplist__update">2012/04/20</div></div>
+    <div class="p-eplist__sublist"><a href="/n2267be/2/" class="p-eplist__subtitle">第一章１　『朝』</a></div>`;
+  const { episodes, lastPage } = parseIndexPage(html);
+  assert.equal(lastPage, 8);
+  assert.deepEqual(episodes.map(e => [e.n, e.heading, e.title]), [[1, '第一章　『一日目』', 'プロローグ　『始まり』'], [2, '第一章　『一日目』', '第一章１　『朝』']]);
+});
+
+test('episode page: main text only, ruby, emphasis dots', () => {
+  const html = `<h1 class="p-novel__title p-novel__title--rensai">第十章１　『朝』</h1>
+    <div class="js-novel-text p-novel__text p-novel__text--preface"><p id="Lp1">前書き</p></div>
+    <div class="js-novel-text p-novel__text"><p id="L1"><br /></p><p id="L2">　今日は<ruby>晴<rp>(</rp><rt>は</rt><rp>)</rp></ruby>れだった。</p>
+    <p id="L3"><br /></p><p id="L4">「<ruby>本<rt>・</rt></ruby><ruby>当<rt>・</rt></ruby>に？」</p><p id="L5">A &amp; B</p></div>
+    <div class="js-novel-text p-novel__text p-novel__text--afterword"><p id="La1">後書き</p></div>`;
+  const ep = parseEpisode(html);
+  assert.equal(ep.title, '第十章１　『朝』');
+  assert.deepEqual(ep.lines, ['今日は晴《は》れだった。', '', '「本当《・・》に？」', 'A & B']);
+});
+
+// A small reading list: arc 3 has English chapters 1–2 and three interludes after ch. 2 (because 3–4
+// are missing in English); arc 4 starts after.
+const en = (id, arc, title) => ({ id, arc, title, url: `https://example.com/${id}`, host: 'example.com', kind: 'html' });
+const TOC = [en('a3c1', 3, 'Chapter 1: One'), en('a3c2', 3, 'Chapter 2: Two'), en('a3i1', 3, 'Interlude I – Carriage'), en('a3i2', 3, 'Interlude II – Meal'), en('a4c1', 4, 'Chapter 1: Home')];
+const EPS = [
+  { n: 10, heading: '第三章　『王都』', title: '第三章１　『一』' }, { n: 11, heading: null, title: '第三章２　『二』' },
+  { n: 12, heading: null, title: '第三章３　『三』' }, { n: 13, heading: null, title: '第三章４　『四』' },
+  { n: 14, heading: null, title: '第三章幕間　『竜車』' }, { n: 15, heading: null, title: '第三章断章　『欠片』' },
+  { n: 16, heading: null, title: '第三章幕間　『食事』' }, { n: 17, heading: null, title: 'リゼロＥＸ　『番外』' },
+  { n: 18, heading: '第四章　『契約』', title: '第四章１　『家』' }, { n: 19, heading: null, title: '第四章２　『庭』' },
+];
+
+test('missing episodes become machine-translation entries in reading order', () => {
+  const { chapters, replaced } = mergeMissing(TOC, EPS, { 'mtl--a3-c3': 'Three' });
+  assert.deepEqual(chapters.map(c => c.id), ['a3c1', 'a3c2', 'mtl--a3-c3', 'mtl--a3-c4', 'a3i1', chapters[5].id, 'a3i2', 'a4c1', 'mtl--a4-c2']);
+  assert.match(chapters[5].id, /^mtl--a3-fragment-/);
+  const c3 = chapters[2];
+  assert.equal(c3.title, 'Chapter 3: Three');           // translated title from the store
+  assert.equal(chapters[3].title, 'Chapter 4: 四');      // not translated yet: the Japanese title
+  assert.equal(c3.kind, 'mtl');
+  assert.equal(c3.url, 'https://ncode.syosetu.com/n2267be/12/');
+  assert.deepEqual(c3.jp, { episode: 12, title: '第三章３　『三』', num: 3 });
+  assert.equal(chapters[5].title, 'Fragment: 欠片');
+  assert.deepEqual(chapters.map(c => c.order), [...chapters.keys()]);
+  assert.equal(replaced['mtl--a3-c1'], 'a3c1');
+  assert.equal(replaced[mtlId({ arc: 3, kind: 'interlude' }, '第三章幕間　『竜車』')], 'a3i1');
+  // Once the English list has chapter 3, its machine translation drops out and is redirected.
+  const later = mergeMissing([...TOC.slice(0, 2), en('a3c3', 3, 'Chapter 3: Three'), ...TOC.slice(2)], EPS);
+  assert.ok(!later.chapters.some(c => c.id === 'mtl--a3-c3'));
+  assert.equal(later.replaced['mtl--a3-c3'], 'a3c3');
+});
+
+test('parts are about the target size and prefer to start at a scene break', () => {
+  const lines = [];
+  for (let i = 0; i < 120; i++) lines.push(i === 58 ? '△▼△▼△▼△' : 'あ'.repeat(80));
+  const parts = planParts(lines, 4500);
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].from, 0);
+  assert.equal(parts[1].to, 120);
+  assert.equal(parts[1].from, 58);                       // starts at the scene break
+  assert.deepEqual(planParts(['短い'], 4500), [{ from: 0, to: 1 }]);
+});
+
+test('reply parsing', () => {
+  const r = parseReply(`<title>“The Morning”</title>
+<translation>
+[1] It was sunny today.
+[2] Emilia: [Really?
+Truly?]
+[3] ※ ※ ※
+</translation>
+<new_terms>
+試し村 => Tameshi Village
+- 晴れ剣 → Fair Sword
+nonsense line
+</new_terms>`);
+  assert.equal(r.title, 'The Morning');
+  assert.deepEqual(r.lines, { 1: 'It was sunny today.', 2: 'Emilia: [Really? Truly?]', 3: '※ ※ ※' });
+  assert.deepEqual(r.terms, { 試し村: 'Tameshi Village', 晴れ剣: 'Fair Sword' });
+});
+
+const SRC = { title: '第十章１　『朝』', lines: ['今日は晴れだった。', '「本当に？」', '△▼△▼△▼△', '彼女は笑った。'] };
+
+test('problems: missing lines and leftover Japanese; scene breaks are exempt', () => {
+  assert.deepEqual(problems(SRC, 0, 4, { 1: 'It was sunny.', 2: 'Emilia: [本当?]' }), [2, 4]);
+  assert.deepEqual(problems(SRC, 0, 4, { 1: 'a', 2: 'b', 4: 'c' }), []);
+});
+
+// A stand-in for the Anthropic client that replays canned replies.
+function fakeClient(replies) {
+  const calls = [];
+  const create = async req => {
+    calls.push(req);
+    const r = replies.shift();
+    return { content: [{ type: 'text', text: r.text ?? '' }], usage: { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000 }, model: req.model, stop_reason: r.stop ?? 'end_turn', stop_details: r.details ?? null };
+  };
+  return { calls, beta: { messages: { create } }, messages: { create } };
+}
+const CFG = settings({});
+const PLAN = { parts: [{ from: 0, to: 4 }] };
+
+test('a part with a missing line is repaired with a second call', async () => {
+  const client = fakeClient([
+    { text: '<title>Morning</title>\n<translation>\n[1] It was sunny today.\n[3] △▼△▼△▼△\n[4] She laughed.\n</translation>\n<new_terms>\n</new_terms>' },
+    { text: '<translation>\n[2] Emilia: [Really?]\n</translation>' },
+  ]);
+  const part = await translatePart({ client, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {}, prevChapterTail: ['Subaru: [Morning.]'] });
+  assert.equal(client.calls.length, 2);
+  assert.deepEqual(part.lines, { 1: 'It was sunny today.', 2: 'Emilia: [Really?]', 3: '△▼△▼△▼△', 4: 'She laughed.' });
+  assert.equal(part.title, 'Morning');
+  assert.equal(part.usage.calls, 2);
+  // The request: cached system prompt, effort, server-side fallback, the source lines and the context.
+  const req = client.calls[0];
+  assert.equal(req.model, 'claude-sonnet-5-5');
+  assert.deepEqual(req.output_config, { effort: 'medium' });
+  assert.equal(req.fallbacks, 'default');
+  assert.deepEqual(req.betas, ['server-side-fallback-2026-07-01']);
+  assert.deepEqual(req.system[0].cache_control, { type: 'ephemeral' });
+  assert.match(req.messages[0].content, /\[2\] 「本当に？」/);
+  assert.match(req.messages[0].content, /<previous_chapter_end>[\s\S]*Subaru: \[Morning\.\]/);
+  assert.match(client.calls[1].messages[0].content, /<source>\n\[2\] 「本当に？」\n<\/source>/);
+  assert.ok(Math.abs(part.usage.usd - 2 * costOf({ input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 5000 })) < 1e-9);
+});
+
+test('a reply that renumbers a later part from 1 is mapped back by order', async () => {
+  const src = { title: SRC.title, lines: ['一行目。', '二行目。', '三行目。', '四行目。'] };
+  const client = fakeClient([{ text: '```\n<translation>\n[1] Three.\n[2] Four.\n</translation>\n```' }]);
+  const part = await translatePart({ client, cfg: CFG, arc: 10, src, plan: { parts: [{ from: 0, to: 2 }, { from: 2, to: 4 }] }, k: 1, done: { 1: 'One.', 2: 'Two.' }, terms: {} });
+  assert.deepEqual(part.lines, { 3: 'Three.', 4: 'Four.' });
+  assert.match(client.calls[0].messages[0].content, /<chapter_so_far>[\s\S]*\[1\] One\.\n\[2\] Two\./);
+});
+
+test('a part that still has gaps after the repair is not saved', async () => {
+  const client = fakeClient([{ text: '<translation>\n[1] It was sunny.\n</translation>' }, { text: '<translation>\n[2] Emilia: [本当?]\n</translation>' }]);
+  await assert.rejects(translatePart({ client, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} }), e => /could not be translated/.test(e.message) && e.calls.length === 2);
+});
+
+test('a declined part is retried once on the previous Sonnet; a cut-off reply asks for a split', async () => {
+  const ok = '<translation>\n[1] a\n[2] Rem: [b]\n[4] c\n</translation>';
+  const client = fakeClient([{ stop: 'refusal', details: { category: 'general_harms' } }, { text: ok }]);
+  const part = await translatePart({ client, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} });
+  assert.equal(client.calls[1].model, 'claude-sonnet-5');
+  assert.equal(client.calls[1].fallbacks, undefined);
+  assert.equal(part.lines[2], 'Rem: [b]');
+  await assert.rejects(translatePart({ client: fakeClient([{ text: '<translation>\n[1] a', stop: 'max_tokens' }]), cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} }), e => e.tooLong);
+});
+
+test('assembled chapter', async () => {
+  const entry = { id: 'mtl--a10-c1', arc: 10, order: 7, url: 'https://ncode.syosetu.com/n2267be/1/', host: 'ncode.syosetu.com', jp: { num: 1 } };
+  const ch = await assemble(entry, SRC, [{ k: 0, title: 'Morning', lines: { 1: 'It was sunny.', 2: 'Emilia: [Really?]', 3: '△▼△▼△▼△', 4: 'She laughed.' }, usage: { usd: 0.2, input: 1, output: 2, cacheRead: 3, cacheWrite: 0, calls: 1 }, model: 'claude-sonnet-5-5' }]);
+  assert.equal(ch.title, 'Arc 10, Chapter 1 – “Morning”');
+  assert.equal(ch.tocTitle, 'Chapter 1: Morning');
+  assert.deepEqual(ch.segments, [
+    { type: 'narration', text: 'It was sunny.', i: 0 }, { type: 'dialogue', speaker: 'Emilia', text: 'Really?', i: 1 },
+    { type: 'break', text: '', i: 2 }, { type: 'narration', text: 'She laughed.', i: 3 }]);
+  assert.equal(ch.kind, 'mtl');
+  assert.equal(ch.mtl.model, 'claude-sonnet-5-5');
+  assert.equal(ch.stats.speakers.Emilia, 1);
+});
+
+// ---------- the API flow, offline: a cached reading list, stored source, mock model ----------
+function memoryEnv(extra = {}) {
+  const kv = new Map(), r2 = new Map();
+  const CACHE = { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v), delete: async k => kv.delete(k) };
+  const AUDIO = { put: async (k, v) => r2.set(k, String(v)), get: async k => r2.has(k) ? { text: async () => r2.get(k) } : null, head: async k => r2.has(k) ? {} : null, list: async () => ({ objects: [] }) };
+  const prev = { id: 'wct--prev', arc: 10, title: 'Chapter 1: Before', url: 'https://witchculttranslation.com/prev/', host: 'witchculttranslation.com', kind: 'wp-wct', order: 0 };
+  const mtl = { id: 'mtl--a10-c2', arc: 10, title: 'Chapter 2: 朝', url: 'https://ncode.syosetu.com/n2267be/2/', host: 'ncode.syosetu.com', kind: 'mtl', order: 1, jp: { episode: 2, title: SRC.title, num: 2 } };
+  kv.set('toc:v3:p3', JSON.stringify({ count: 2, chapters: [prev, mtl], replaced: { 'mtl--a10-c1': 'wct--prev' } }));
+  kv.set('ch:v3:wct--prev', JSON.stringify({ ...prev, segments: [{ i: 0, type: 'dialogue', speaker: 'Subaru', text: 'See you.' }] }));
+  r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ episode: 2, url: mtl.url, title: SRC.title, lines: SRC.lines }));
+  return { env: { CACHE, AUDIO, MTL_PROVIDER: 'mock', ...extra }, kv, r2 };
+}
+const call = async (env, p, { body, code } = {}) => {
+  const r = await handleApi(new Request('http://local' + p, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { 'content-type': 'application/json', ...(code ? { 'x-sync-code': code } : {}) } }), env);
+  return { status: r.status, body: await r.json(), cc: r.headers.get('cache-control') };
+};
+
+test('API: pending → translate → finished chapter; owner only; replaced chapters redirect', async () => {
+  const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_MTL: '1' });
+  const toc = kv.get('toc:v3:p3');
+  let r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
+  assert.equal(r.status, 202);
+  assert.equal(r.body.mtl.status, 'new');
+  assert.match(r.cc, /private/);
+  for (let i = 0; i < 5 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' }, code: 'AAAA-BBBB-CCCC' });
+  assert.equal(r.body.status, 'done');
+  assert.equal(kv.has('toc:v3:p3'), false);              // the reading list is rebuilt to pick up the English title
+  kv.set('toc:v3:p3', toc);                              // (stand in for the rebuild: these tests stay offline)
+  r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.tocTitle, 'Chapter 2: Mock Title');
+  assert.equal(r.body.prevId, 'wct--prev');
+  assert.equal(r.body.segments.length, 4);
+  assert.ok(r2.has('mtl/terms.json'));
+  r = await call(env, '/api/chapter/mtl--a10-c1');
+  assert.equal(r.status, 404);
+  assert.equal(r.body.replacedBy, 'wct--prev');
+  r = await call(env, '/api/mtl/status', { code: 'AAAA-BBBB-CCCC' });
+  assert.equal(r.body.chapters[0].status, 'done');
+  assert.ok(r.body.usage.usd > 0);
+});
+
+test('API: Translate again runs a new job to the end while the old translation keeps being served', async () => {
+  const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_MTL: '1', MTL_PART_CHARS: '1500' });
+  const toc = kv.get('toc:v3:p3');
+  r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ title: SRC.title, lines: Array.from({ length: 60 }, (_, i) => `行${i}。`.repeat(20)) }));
+  const run = async restart => { let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart } }); for (let i = 0; i < 10 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } }); kv.set('toc:v3:p3', toc); return r; };
+  assert.equal((await run(false)).body.status, 'done');
+  const first = JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job;
+  let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart: true } });
+  assert.equal(r.body.status, 'running');
+  assert.equal(r.body.done, 1);
+  assert.ok(r.body.total > 1);
+  assert.equal(JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job, first);    // still served meanwhile
+  r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+  assert.notEqual(r.body.status, 'done');                                             // not fooled by the old chapter
+  r = await run(false);
+  assert.equal(r.body.status, 'done');
+  assert.notEqual(JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job, first);
+});
+
+test('API: locked without the owner sync code; budget cap refuses before calling the model', async () => {
+  const locked = memoryEnv({ OWNER_NS: '0123456789abcdef0123456789abcdef' }).env;
+  assert.equal((await call(locked, '/api/chapter/mtl--a10-c2')).body.code, 'nosync');
+  assert.equal((await call(locked, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' }, code: 'AAAA-BBBB-CCCC' })).body.code, 'forbidden');
+  const broke = memoryEnv({ ALLOW_OPEN_MTL: '1', MTL_MONTHLY_USD: '0.01' }).env;
+  const r = await call(broke, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+  assert.equal(r.status, 429);
+  assert.equal(r.body.status, 'quota');
+  const off = memoryEnv({ ALLOW_OPEN_MTL: '1', MTL_PROVIDER: '' }).env;
+  assert.equal((await call(off, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } })).status, 501);
+});
+
+test('comparison: alignment, speaker agreement, chrF', () => {
+  const ref = [
+    { type: 'narration', text: 'The morning sun rose over the capital as the carriage rolled in.' },
+    { type: 'dialogue', speaker: 'Emilia', text: 'Subaru, are you awake? We are almost at the gate.' },
+    { type: 'dialogue', speaker: 'Subaru', text: 'Yeah, yeah, I am awake. Just five more minutes, Emilia-tan.' },
+    { type: 'narration', text: 'He yawned and stretched, cracking his back loudly.' }];
+  const same = compare(ref, ref);
+  assert.equal(same.metrics.chrF, 100);
+  assert.equal(same.metrics.speakerAgreement.exact, 1);
+  assert.equal(same.metrics.coverage, 1);
+  const mtl = [ref[0], { ...ref[1], speaker: 'Rem' }, ref[2]];   // a wrong label and a dropped paragraph
+  const res = compare(mtl, ref);
+  assert.equal(res.metrics.speakerAgreement.exact, 0.5);
+  assert.deepEqual(res.metrics.speakerConfusion, ['Emilia → Rem ×1']);
+  assert.equal(res.review.refWithoutMatch.length, 1);
+  assert.ok(align([{ text: 'alpha beta gamma delta' }], [{ text: 'alpha beta' }, { text: 'gamma delta' }])[0].b.length === 2);
+  assert.ok(chrF('completely different words here', 'the morning sun rose') < 40);
+});

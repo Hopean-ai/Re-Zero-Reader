@@ -13,6 +13,8 @@ import {
   isAllowedUrl, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
 } from './parse.js';
 import { EXTRA_CHAPTERS } from './extra-chapters.js';
+import { mergeMissing } from './syosetu.js';
+import { handleMtl, mtlChapter, loadJpIndex, mtlTitles, blobs } from './mtl.js';
 
 const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
 const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
@@ -51,9 +53,20 @@ async function upstream(url, accept = 'text/html') {
   return r;
 }
 
+const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p3`;
+// Upstream text with two retries for network errors and 5xx (syosetu and the proxies in between hiccup).
+async function fetchText(url, accept) {
+  for (let k = 0; ; k++) {
+    try { return await (await upstream(url, accept)).text(); }
+    catch (e) {
+      if (k >= 2 || /host not allowed|upstream 4\d\d/.test(e.message)) throw e;
+      await new Promise(r => setTimeout(r, 1500 * (k + 1)));
+    }
+  }
+}
+
 async function getToc(env) {
-  const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
-  return cached(env, `toc:v${v}:p2`, TOC_TTL, async () => {
+  return cached(env, tocKey(env), TOC_TTL, async () => {
     const html = await (await upstream(TOC_URL)).text();
     let chapters = parseToc(html, TOC_URL);
     // Pandemonium Translations fills chapters Witch Cult doesn't list (Arc 2 ch. 20+). If it's down,
@@ -64,7 +77,14 @@ async function getToc(env) {
       chapters = mergeSupplement(chapters, extra);
     } catch { cacheTtl = 600; }
     chapters = mergeSupplement(chapters, EXTRA_CHAPTERS.map(e => ({ phase: null, host: new URL(e.url).hostname, kind: 'html', ...e })));
-    return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters, ...(cacheTtl ? { cacheTtl } : {}) };
+    // Main-story episodes of the Japanese web novel that still have no English translation become
+    // machine-translation entries (kind 'mtl'). `replaced` maps such an id to the English entry that
+    // covers it once a translator publishes the chapter (kept server-side; see /api/chapter).
+    let replaced = {};
+    try {
+      ({ chapters, replaced } = mergeMissing(chapters, await loadJpIndex(env, fetchText), await mtlTitles(env)));
+    } catch { cacheTtl = 600; }
+    return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters, replaced, ...(cacheTtl ? { cacheTtl } : {}) };
   });
 }
 
@@ -261,6 +281,11 @@ async function loadChapter(id, env, origin, fresh = false) {
   const { value: toc } = await getToc(env);
   const idx = toc.chapters.findIndex(c => c.id === id);
   if (idx === -1) throw Object.assign(new Error(`unknown chapter id: ${id}`), { status: 404 });
+  if (toc.chapters[idx].kind === 'mtl') {
+    const value = await blobs(env).get(`mtl/${id}/chapter.json`);
+    if (!value) throw Object.assign(new Error(`chapter ${id} has not been translated yet`), { status: 409 });
+    return { value, cache: 'stored', toc, idx };
+  }
   const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
   const key = `ch:v${v}:${id}`;
   if (fresh && env.CACHE?.delete) await env.CACHE.delete(key);
@@ -295,7 +320,7 @@ export async function handleApi(request, env = {}) {
     }
 
     if (path === '/api/toc') {
-      const { value, cache } = await getToc(env);
+      const { value: { replaced, ...value }, cache } = await getToc(env);
       return json(value, 200, { 'x-cache': cache });
     }
 
@@ -303,14 +328,30 @@ export async function handleApi(request, env = {}) {
       return await handleAudio(request, env, url, { cached, loadChapter: async id => (await loadChapter(id, env, url.origin)).value });
     }
 
+    if (path.startsWith('/api/mtl/')) {
+      return await handleMtl(request, env, url, {
+        getToc: () => getToc(env),
+        loadChapter: async id => (await loadChapter(id, env, url.origin)).value,
+        fetchText,
+        onDone: async () => { await env.CACHE?.delete?.(tocKey(env)); }, // the TOC picks up the English title
+      });
+    }
+
     const m = path.match(/^\/api\/chapter\/(.+)$/);
     if (m) {
       const id = decodeURIComponent(m[1]);
-      const { value, cache, toc, idx } = await loadChapter(id, env, url.origin, url.searchParams.get('refresh') === '1');
+      const { value: toc } = await getToc(env);
+      const at = toc.chapters.findIndex(c => c.id === id);
+      // A machine-translated chapter that a translator has since published: point the reader at it.
+      if (at === -1 && toc.replaced?.[id]) return json({ error: 'This chapter now has an English translation.', replacedBy: toc.replaced[id] }, 404);
+      if (toc.chapters[at]?.kind === 'mtl') {
+        return await mtlChapter(request, env, toc.chapters[at], { prevId: toc.chapters[at - 1]?.id ?? null, nextId: toc.chapters[at + 1]?.id ?? null });
+      }
+      const { value, cache, toc: t2, idx } = await loadChapter(id, env, url.origin, url.searchParams.get('refresh') === '1');
       return json({
         ...value,
-        prevId: toc.chapters[idx - 1]?.id ?? null,
-        nextId: toc.chapters[idx + 1]?.id ?? null,
+        prevId: t2.chapters[idx - 1]?.id ?? null,
+        nextId: t2.chapters[idx + 1]?.id ?? null,
       }, 200, { 'x-cache': cache });
     }
     return json({ error: 'not found' }, 404);

@@ -6,9 +6,14 @@
     "dev": "node dev/server.mjs",
     "test": "node scripts/smoke-test.mjs",
     "convert-pdfs": "node scripts/convert-pdfs.mjs",
-    "deploy": "npx wrangler pages deploy public"
+    "deploy": "npx wrangler pages deploy public",
+    "test:mtl": "node --test scripts/mtl-test.mjs",
+    "mtl": "node scripts/mtl.mjs"
   },
   "devDependencies": {
     "undici": "^7.30.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.133.0"
   }
 }
