@@ -208,8 +208,8 @@ function memoryEnv(extra = {}) {
   const AUDIO = { put: async (k, v) => r2.set(k, String(v)), get: async k => r2.has(k) ? { text: async () => r2.get(k) } : null, head: async k => r2.has(k) ? {} : null, list: async () => ({ objects: [] }) };
   const prev = { id: 'wct--prev', arc: 10, title: 'Chapter 1: Before', url: 'https://witchculttranslation.com/prev/', host: 'witchculttranslation.com', kind: 'wp-wct', order: 0 };
   const mtl = { id: 'mtl--a10-c2', arc: 10, title: 'Chapter 2: 朝', url: 'https://ncode.syosetu.com/n2267be/2/', host: 'ncode.syosetu.com', kind: 'mtl', order: 1, jp: { episode: 2, title: SRC.title, num: 2 } };
-  kv.set('toc:v3:p3', JSON.stringify({ count: 2, chapters: [prev, mtl], replaced: { 'mtl--a10-c1': 'wct--prev' } }));
-  kv.set('ch:v3:wct--prev', JSON.stringify({ ...prev, segments: [{ i: 0, type: 'dialogue', speaker: 'Subaru', text: 'See you.' }] }));
+  kv.set('toc:v4:p3', JSON.stringify({ count: 2, chapters: [prev, mtl], replaced: { 'mtl--a10-c1': 'wct--prev' } }));
+  kv.set('ch:v4:wct--prev', JSON.stringify({ ...prev, segments: [{ i: 0, type: 'dialogue', speaker: 'Subaru', text: 'See you.' }] }));
   r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ episode: 2, url: mtl.url, title: SRC.title, lines: SRC.lines }));
   return { env: { CACHE, AUDIO, MTL_PROVIDER: 'mock', ...extra }, kv, r2 };
 }
@@ -220,15 +220,15 @@ const call = async (env, p, { body, code } = {}) => {
 
 test('API: pending → translate → finished chapter; owner only; replaced chapters redirect', async () => {
   const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1' });
-  const toc = kv.get('toc:v3:p3');
+  const toc = kv.get('toc:v4:p3');
   let r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.status, 202);
   assert.equal(r.body.mtl.status, 'new');
   assert.match(r.cc, /private/);
   for (let i = 0; i < 5 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' }, code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.body.status, 'done');
-  assert.equal(kv.has('toc:v3:p3'), false);              // the reading list is rebuilt to pick up the English title
-  kv.set('toc:v3:p3', toc);                              // (stand in for the rebuild: these tests stay offline)
+  assert.equal(kv.has('toc:v4:p3'), false);              // the reading list is rebuilt to pick up the English title
+  kv.set('toc:v4:p3', toc);                              // (stand in for the rebuild: these tests stay offline)
   r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.status, 200);
   assert.equal(r.body.tocTitle, 'Chapter 2: Mock Title');
@@ -245,9 +245,9 @@ test('API: pending → translate → finished chapter; owner only; replaced chap
 
 test('API: Translate again runs a new job to the end while the old translation keeps being served', async () => {
   const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PART_CHARS: '1500' });
-  const toc = kv.get('toc:v3:p3');
+  const toc = kv.get('toc:v4:p3');
   r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ title: SRC.title, lines: Array.from({ length: 60 }, (_, i) => `行${i}。`.repeat(20)) }));
-  const run = async restart => { let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart } }); for (let i = 0; i < 10 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } }); kv.set('toc:v3:p3', toc); return r; };
+  const run = async restart => { let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart } }); for (let i = 0; i < 10 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } }); kv.set('toc:v4:p3', toc); return r; };
   assert.equal((await run(false)).body.status, 'done');
   const first = JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job;
   let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart: true } });
