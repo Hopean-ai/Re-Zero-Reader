@@ -9,8 +9,15 @@
 //   translate --all [--yes]           every untranslated chapter (asks first unless --yes)
 //   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
 //
-// Locally (calls Claude from this process; needs ANTHROPIC_API_KEY, or --mock for a dry run):
-//   eval <arc> <chapter> [--parts N] [--mock] [--out dir]
+// Checking the translator against a chapter a translator has already done, through the deployed server
+// (its DEEPL_API_KEY and ANTHROPIC_API_KEY, via POST /api/mtl/eval; results cached in .routine/mtl-eval/):
+//   eval <arc> <chapter> [--variant doc|lines|doc-q|doc-qi | --opts '{json}'] [--parts N] [--labels]
+//                                     DeepL translation (and Claude's speaker labels with --labels), compared
+//                                     with the English: chrF, coverage, names, speaker-label agreement
+//   eval-set [same flags]             the same over the evaluation set (Arc 3, 4, 7, 8, 9, 10), with totals
+//
+// Locally with the Claude engine (calls Claude from this process; needs ANTHROPIC_API_KEY, or --mock):
+//   eval <arc> <chapter> --claude [--parts N] [--mock] [--out dir]
 //                                     translate a chapter a translator has already done (from the Japanese
 //                                     original) and compare: speaker labels, names, omissions, style, chrF.
 //                                     Writes mtl.json, report.md and metrics.json to .routine/mtl-eval/a<arc>-c<ch>/.
@@ -22,9 +29,12 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseIndexPage, parseEpisode, storyEpisodes, episodeUrl, indexPageUrl, NAROU_API, PER_PAGE } from '../shared/syosetu.js';
 import { planParts, translatePart, assemble, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
+import { deeplPart } from '../shared/deepl.js';
+import { LABEL_SYSTEM, labelPrompt, parseLabels, speechLines } from '../shared/labels.js';
 import { PRESET_CAST } from '../public/js/presets.js';
 import { compare, reportMarkdown } from './mtl-compare.mjs';
 
@@ -64,7 +74,10 @@ async function jpEpisodes() {
   return storyEpisodes(eps);
 }
 async function jpChapter(arc, num) {
-  const eps = await jpEpisodes();
+  const idx = path.join(root, '.routine', 'mtl-eval', 'jp-episodes.json');
+  let eps;
+  try { const c = JSON.parse(await fs.readFile(idx, 'utf8')); if (Date.now() - c.at < 7 * 864e5) eps = c.eps; } catch {}
+  if (!eps) { eps = await jpEpisodes(); await fs.mkdir(path.dirname(idx), { recursive: true }); await fs.writeFile(idx, JSON.stringify({ at: Date.now(), eps })); }
   const ep = eps.find(e => e.info.arc === arc && e.info.num === num) ?? fail(`no Japanese episode for arc ${arc} chapter ${num}`);
   const page = parseEpisode(await getText(episodeUrl(ep.n)));
   return { episode: ep.n, url: episodeUrl(ep.n), title: page.title, lines: page.lines.filter(Boolean) };
@@ -88,6 +101,83 @@ async function reference(arc, num) {
 const owner = new Map();
 for (const [n, p] of Object.entries(PRESET_CAST.cast)) { owner.set(n, n); for (const a of p.aliases ?? []) owner.set(a, n); }
 const canon = l => owner.get(l) ?? l;
+
+// ---------- evaluation through the reader's server (its DeepL and Anthropic keys) ----------
+// DeepL requests go through POST /api/mtl/eval unchanged; Claude requests carry the local LABEL_SYSTEM, so
+// prompt changes can be checked before they are deployed. Everything is cached under .routine/mtl-eval/.
+const INSTRUCTIONS = [
+  'This is a chapter of a Japanese fantasy web novel. Write natural, fluent English prose as a skilled literary translator would.',
+  'Narration is third person and past tense, often slipping into the point-of-view character\'s thoughts; keep that.',
+  'Keep Japanese name suffixes with a hyphen as fan translations do: -san, -sama, -kun, -chan, -dono.',
+  'Translate every sentence completely; do not add, merge or leave out anything.',
+];
+const VARIANTS = {
+  lines: { mode: 'lines' },
+  doc: { mode: 'doc' },
+  'doc-q': { mode: 'doc', model: 'quality_optimized' },
+  'doc-qi': { mode: 'doc', model: 'quality_optimized', instructions: INSTRUCTIONS },
+};
+export const EVAL_SET = [[3, 13], [4, 5], [7, 48], [8, 30], [9, 50], [10, 24], [10, 25], [10, 26]];
+const relayFetch = (p, body) => fetch(BASE + '/api/mtl/eval', { method: 'POST', headers: { 'x-sync-code': code(), 'content-type': 'application/json' }, body: JSON.stringify({ deepl: { path: p, body } }) });
+const hash = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 12);
+async function cached(file, make) {
+  try { return JSON.parse(await fs.readFile(file, 'utf8')); }
+  catch { const v = await make(); await fs.writeFile(file, JSON.stringify(v, null, 1)); return v; }
+}
+
+async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, quiet = false } = {}) {
+  const dir = path.join(root, '.routine', 'mtl-eval', `a${arc}-c${num}`);
+  await fs.mkdir(dir, { recursive: true });
+  const { entry, ref } = await reference(arc, num);
+  const src = await cached(path.join(dir, 'src.json'), async () => { const jp = await jpChapter(arc, num); return { title: jp.title, lines: jp.lines, url: jp.url, episode: jp.episode }; });
+  const o = opts ?? VARIANTS[variant] ?? fail(`unknown variant ${variant}`);
+  const st = await api('GET', '/mtl/status');
+  if (!st.ok) fail(st.body.error);
+  const plan = { parts: planParts(src.lines, settings({}).partChars) };
+  const upto = partsWanted ? Math.min(+partsWanted, plan.parts.length) : plan.parts.length;
+  const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o };
+  const tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o))}`;
+  const parts = [];
+  for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `deepl-${tag}-p${k}.json`), () => deeplPart({ d, src, plan, k })));
+  let labeled = null;
+  if (withLabels) {
+    const want = speechLines(src);
+    const user = labelPrompt({ arc, src, want, known: [] });
+    const lab = await cached(path.join(dir, `labels-${hash(LABEL_SYSTEM + user)}.json`), async () => {
+      const r = await api('POST', '/mtl/eval', { claude: { system: LABEL_SYSTEM, user } });
+      if (r.ok) return { text: r.body.text, stop: r.body.stop, model: r.body.model, usage: r.body.usage };
+      if (r.body.declined) return { declined: true, error: r.body.error, usage: r.body.usage };
+      throw new Error(r.body.error ?? `HTTP ${r.status}`);
+    });
+    labeled = { status: lab.declined ? 'declined' : 'done', labels: lab.declined ? {} : parseLabels(lab.text, want), usage: lab.usage, model: lab.model ?? null, want: want.length };
+  }
+  const partial = { ...src, lines: src.lines.slice(0, plan.parts[upto - 1].to) };
+  const chapter = await assemble({ id: `eval--a${arc}-c${num}`, arc, url: src.url, host: 'ncode.syosetu.com', jp: { num } }, partial, parts, {}, labeled);
+  // With --parts, compare against the matching share of the reference only.
+  const share = partial.lines.join('').length / src.lines.join('').length;
+  let refSegs = ref.segments;
+  if (share < 0.999) {
+    const total = refSegs.reduce((s, x) => s + x.text.length, 0);
+    let acc = 0; const cut = refSegs.findIndex(x => (acc += x.text.length) > total * Math.min(1, share * 1.08));
+    refSegs = cut === -1 ? refSegs : refSegs.slice(0, cut + 1);
+  }
+  const res = compare(chapter.segments, refSegs, { canon });
+  const out = `${tag}${upto < plan.parts.length ? `-p${upto}` : ''}${withLabels ? '-labels' : ''}`;
+  await fs.writeFile(path.join(dir, `mtl-${out}.json`), JSON.stringify(chapter, null, 1));
+  await fs.writeFile(path.join(dir, `report-${out}.md`), reportMarkdown(`Arc ${arc} chapter ${num} (DeepL ${tag}) vs ${ref.title}`, res, { reference: entry.id, episode: src.url, parts: `${upto}/${plan.parts.length}`, deepl: o }));
+  const m = res.metrics;
+  const row = { arc, num, parts: `${upto}/${plan.parts.length}`, chars: chapter.mtl.usage.input, chrF: m.chrF, coverage: m.coverage, lengthRatio: m.lengthRatio,
+    modelType: parts.map(p => p.modelType).find(Boolean) ?? null, labels: m.speakerAgreement, labelUsd: labeled?.usage?.usd ?? 0, labeledLines: labeled ? `${Object.keys(labeled.labels).length}/${labeled.want}` : null };
+  await fs.writeFile(path.join(dir, `metrics-${out}.json`), JSON.stringify({ ...row, metrics: m }, null, 1));
+  if (!quiet) {
+    console.log(`Arc ${arc} ch. ${num}: ${row.parts} parts, ${row.chars} DeepL chars${row.modelType ? ` (${row.modelType})` : ''} · chrF ${m.chrF} · coverage ${m.coverage} · length ${m.lengthRatio}`);
+    if (m.speakerAgreement) console.log(`  speaker labels on ${m.speakerAgreement.comparedLines} matched speech lines: exact ${m.speakerAgreement.exact}, same voice ${m.speakerAgreement.sameVoice}, loose ${m.speakerAgreement.loose}${labeled ? ` (labelled ${row.labeledLines}, $${(row.labelUsd ?? 0).toFixed(3)})` : ''}`);
+    if (labeled && m.speakerConfusion.length) console.log(`  confusions (reference → ours): ${m.speakerConfusion.slice(0, 8).join(', ')}`);
+    console.log(`  names only in the reference: ${m.namesOnlyInRef.slice(0, 10).join(', ') || '-'}`);
+    console.log(`  report: ${path.relative(root, path.join(dir, `report-${out}.md`))}`);
+  }
+  return row;
+}
 
 const [cmd, ...args] = process.argv.slice(2);
 
@@ -148,7 +238,26 @@ if (cmd === 'status') {
     }
   }
 
+} else if (cmd === 'eval-set' || (cmd === 'eval' && !args.includes('--claude'))) {
+  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels');
+  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels };
+  if (cmd === 'eval') { const arc = +args[0], num = +args[1]; if (!arc || !num) fail('usage: eval <arc> <chapter> [flags]'); await serverEval(arc, num, o); process.exit(0); }
+  const rows = [];
+  for (const [arc, num] of EVAL_SET) {
+    try { rows.push(await serverEval(arc, num, { ...o, quiet: true })); }
+    catch (e) { console.log(`Arc ${arc} ch. ${num}: ${e.message}`); continue; }
+    const r = rows.at(-1);
+    console.log(`a${arc}-c${num}`.padEnd(9), `chrF ${r.chrF}`.padEnd(11), `cov ${r.coverage}`.padEnd(11), `len ${r.lengthRatio}`.padEnd(10), `${r.chars} ch`.padEnd(9),
+      r.labels ? `labels ${r.labels.exact}/${r.labels.sameVoice}/${r.labels.loose} of ${r.labels.comparedLines}` : '');
+  }
+  const avg = k => +(rows.reduce((s, r) => s + r[k], 0) / Math.max(1, rows.length)).toFixed(3);
+  const lab = rows.filter(r => r.labels), n = lab.reduce((s, r) => s + r.labels.comparedLines, 0);
+  const wavg = k => n ? +(lab.reduce((s, r) => s + r.labels[k] * r.labels.comparedLines, 0) / n).toFixed(3) : null;
+  console.log(`mean: chrF ${avg('chrF')} · coverage ${avg('coverage')} · length ${avg('lengthRatio')} · DeepL chars ${rows.reduce((s, r) => s + r.chars, 0)}${n ? ` · labels exact ${wavg('exact')}, same voice ${wavg('sameVoice')}, loose ${wavg('loose')} over ${n} lines` : ''}`);
+  process.exit(0);
+
 } else if (cmd === 'eval' || cmd === 'prompt' || cmd === 'compare') {
+  has(args, '--claude');
   const outDir = flag(args, '--out');
   const partsWanted = flag(args, '--parts');
   const partK = +(flag(args, '--part', 0));

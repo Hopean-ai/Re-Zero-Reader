@@ -613,7 +613,8 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     if (deepl) {
       if (!env.DEEPL_API_KEY) return json({ error: 'The server has no DEEPL_API_KEY.' }, 501);
       const d = { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE };
-      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d) });   // the server's glossary
+      // A glossary: the one for the server's style guide, or one made from the entries sent (cached by content).
+      if (deepl.path === '/v2/glossaries') return json({ glossary_id: await glossaryId(d, typeof deepl.body?.entries === 'string' ? deepl.body.entries : undefined) });
       if (deepl.path === '/v2/usage') return json(await deeplUsage(env));
       if (deepl.path !== '/v2/translate' || JSON.stringify(deepl.body ?? {}).length > 120_000) return json({ error: 'not allowed' }, 400);
       const r = await fetch(`${d.base}/v2/translate`, { method: 'POST', headers: { authorization: `DeepL-Auth-Key ${d.key}`, 'content-type': 'application/json' }, body: JSON.stringify(deepl.body) });

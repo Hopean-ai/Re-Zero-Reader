@@ -31,14 +31,25 @@ export function deeplOptions(env = {}) {
 export const deeplBase = (key, env = {}) => (env.DEEPL_BASE_URL || (key.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com')).replace(/\/+$/, '');
 export const isFreeKey = key => key.endsWith(':fx');
 
-// Japanese → English pairs from the style guide: "JP | English | …" table rows and the character index.
+// WCT names the style guide doesn't list, checked against WCT's own chapters.
+const SUPPLEMENT = { アベルちん: 'Abel-chin', ベア子: 'Beako' };
+// Honorific suffixes after a name, as the style guide's Honorifics table renders them (Subaru-kun).
+const SUFFIXES = { さん: 'san', くん: 'kun', 君: 'kun', ちゃん: 'chan', 様: 'sama', さま: 'sama', 殿: 'dono' };
+
+// Japanese → English pairs from the style guide: "JP | English | …" table rows, the character index
+// (names, and nicknames in its notes: “エミリアたん” (Emilia-tan), “Ferris” (フェリス), codename is White
+// Sheep (白羊), Uses Gar-bo for Garfiel (ガー坊) …), each character name with an honorific suffix, and
+// SUPPLEMENT. Short katakana from the notes are left out (DeepL could match them inside longer names).
 export function glossaryFromGuide(guide = STYLE_GUIDE) {
-  const out = new Map();
+  const out = new Map(), names = [];
   const add = (jp, en) => {
-    jp = jp.replace(/《[^》]*》/g, '').trim(); en = en.replace(/\s+/g, ' ').trim();
+    jp = jp.replace(/《[^》]*》/g, '').replace(/[“”"「」『』]/g, '').trim(); en = en.replace(/\s+/g, ' ').trim();
     if (jp.length < 2 || !JP.test(jp) || /[<>（()）\tX]/.test(jp) || !en || JP.test(en) || /[<>\t]|TBD|n\/a|^--$/i.test(en) || out.has(jp)) return;
     out.set(jp, en);
   };
+  // A note's English must look like a name or title ("Witch of Glaciation", "Gar-bo"), not a remark.
+  const NAMEISH = /^[A-Z][\w’'\-]*(?:[ -](?:[A-Z][\w’'\-]*|of|the|van|von|de|el|la|du))*$/;
+  const note = (jp, en) => { jp = jp.replace(/[“”"「」『』\s]/g, ''); en = en.replace(/[.,;]+$/, '').trim(); if ((/[一-鿿]/.test(jp) || jp.length >= 3) && NAMEISH.test(en)) add(jp, en); };
   let heading = null;
   for (const line of guide.split('\n')) {
     const h = line.match(/^#### (.+)$/);
@@ -46,17 +57,29 @@ export function glossaryFromGuide(guide = STYLE_GUIDE) {
     const n = line.match(/^Name in Japanese:\s*([^(（]+)/);
     if (n && heading) {
       const jp = n[1].trim(), en = heading;
-      add(jp, en);
+      add(jp, en); names.push([jp, en]);
       const jParts = jp.split('・'), eParts = en.split(' ');
-      if (jParts.length > 1 && jParts.length === eParts.length) jParts.forEach((p, i) => add(p, eParts[i]));
+      if (jParts.length > 1 && jParts.length === eParts.length) jParts.forEach((p, i) => { add(p, eParts[i]); names.push([p, eParts[i]]); });
       continue;
     }
     if (line.startsWith('#')) heading = null;
+    if (heading && /^\s*-/.test(line)) {
+      for (const m of line.matchAll(/[“"]([^”"]{1,24})[”"]\s*[(（]([^()（）]{1,40})[)）]/g)) {
+        if (JP.test(m[1]) && !JP.test(m[2])) note(m[1], m[2]);
+        else if (!JP.test(m[1]) && JP.test(m[2])) note(m[2], m[1]);
+      }
+      const m = line.match(/(?:codename is|Full name is|Uses|Referred to as|Can use the name)\s+([A-Z][A-Za-z’'\-]*(?: [A-Z][A-Za-z’'\-]*)*)(?:\s+(?:for|by)\s+[A-Z][A-Za-z ]*?)?\s*[(（][“"]?([^()（）“”"]{1,20})[”"]?[)）]/)
+        ?? line.match(/as ([A-Z][A-Za-z’'\-]+) \(when [“"]([^”"]+)[”"] is used\)/);
+      if (m && JP.test(m[2]) && !JP.test(m[1])) note(m[2], m[1]);
+      continue;
+    }
     const cells = line.split(' | ');
     if (cells.length < 2 || !JP.test(cells[0]) || JP.test(cells[1])) continue;
     const en = cells[1].split('/')[0].replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
     for (const jp of cells[0].split(/[,、]/)) add(jp, en);
   }
+  for (const [jp, en] of Object.entries(SUPPLEMENT)) add(jp, en);
+  for (const [jp, en] of names) if (jp.length >= 2 && !jp.includes('・') && /^[A-Z][a-z’'\-]+$/.test(en)) for (const [sj, se] of Object.entries(SUFFIXES)) add(jp + sj, `${en}-${se}`);
   return out;
 }
 export const glossaryEntries = () => [...glossaryFromGuide()].map(([jp, en]) => `${jp}\t${en}`).join('\n');
@@ -76,9 +99,9 @@ async function call(d, path, body) {
   return r.json();
 }
 
-// The glossary id for the current style guide, created on first use; null if DeepL wouldn't take it.
-export async function glossaryId(d) {
-  const entries = glossaryEntries();
+// The glossary id for the current style guide (or the given TSV entries), created on first use; null if
+// DeepL wouldn't take it.
+export async function glossaryId(d, entries = glossaryEntries()) {
   const key = `mtl:deepl-glossary:${await sha(entries)}`;
   const known = await d.kv?.get(key);
   if (known) return known === 'none' ? null : known;
@@ -96,6 +119,29 @@ const unescXml = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&qu
 // A translated speech line without the quotes DeepL put around it.
 const unquote = t => t.trim().replace(/^["“「『]\s*/, '').replace(/\s*["”」』]$/, '');
 
+// WCT punctuation (style guide, Formatting): ―― for em dashes, with a space after it between words and none
+// before it; a single … for any ellipsis; ASCII ! ? , : ( ); “” for leftover Japanese quotes.
+export function polish(t) {
+  return t
+    .replace(/\.{3,}|…+/g, '…')
+    .replace(/(?:[—―]|--)+/g, m => (m.replace(/--/g, '―').length >= 3 ? '――――' : '――'))
+    .replace(/([A-Za-z,;’'”"])\s+(――)/g, '$1$2')
+    .replace(/([A-Za-z])――(?=[A-Za-z])/g, '$1―― ')
+    .replace(/！/g, '!').replace(/？/g, '?').replace(/，/g, ', ').replace(/：/g, ': ').replace(/（/g, '(').replace(/）/g, ')')
+    .replace(/[「『]/g, '“').replace(/[」』]/g, '”')
+    .replace(/([!?])\1{2,}/g, '$1$1').replace(/ {2,}/g, ' ').trim();
+}
+
+// Speech with no words in it (「――――」, 「――っ」) is written out WCT's way without DeepL: dashes kept, a lone
+// small っ as "Hk" (style guide), one … for an ellipsis.
+const SMALL = { っ: 'Hk', ッ: 'Hk', ぁ: 'Ah', ァ: 'Ah', ぃ: 'Ee', ィ: 'Ee', ぅ: 'Oo', ゥ: 'Oo', ぇ: 'Eh', ェ: 'Eh', ぉ: 'Oh', ォ: 'Oh' };
+export function wordless(inner) {
+  const t = inner.replace(/《[^》]*》/g, '');
+  if (!t || /[ぁ-ゖァ-ヺ一-鿿Ａ-ｚA-Za-z0-9０-９]/.test(t.replace(/[っッぁぃぅぇぉァィゥェォ]/g, ''))) return null;
+  const w = polish(t.replace(/[っッぁぃぅぇぉァィゥェォ]/g, c => SMALL[c]));
+  return /[A-Za-z]$/.test(w) ? `${w}.` : w;
+}
+
 const options = (gid, o) => ({
   source_lang: 'JA', target_lang: 'EN-US', show_billed_characters: true,
   ...(gid ? { glossary_id: gid } : {}), ...(o.model ? { model_type: o.model } : {}), ...(o.instructions?.length ? { custom_instructions: o.instructions } : {}),
@@ -108,14 +154,17 @@ export async function deeplPart({ d, src, plan, k }) {
   const { from, to } = plan.parts[k];
   const gid = await glossaryId(d);
   const jobs = [];
+  const got = {};
   for (let n = from + 1; n <= to; n++) {
     const line = src.lines[n - 1];
-    if (!isSeparator(line)) jobs.push({ n, line, speech: speechOf(line) != null });
+    if (isSeparator(line)) continue;
+    const inner = speechOf(line), w = inner != null ? wordless(inner) : null;
+    if (w != null) got[n] = w;
+    jobs.push({ n, line, speech: inner != null });
   }
-  const got = {};
   let chars = 0, calls = 0, used = null;
-  if (o.mode === 'doc' && jobs.length) {
-    const xml = jobs.map(j => `<l i="${j.n}">${escXml(plain(j.line))}</l>`).join('\n');
+  if (o.mode === 'doc' && jobs.some(j => !got[j.n])) {
+    const xml = jobs.filter(j => !got[j.n]).map(j => `<l i="${j.n}">${escXml(plain(j.line))}</l>`).join('\n');
     const context = src.lines.slice(Math.max(0, from - o.context), from).filter(l => !isSeparator(l)).map(plain).join('\n');
     const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(context ? { context } : {}) };
     const res = await call(d, '/v2/translate', body);
@@ -134,7 +183,7 @@ export async function deeplPart({ d, src, plan, k }) {
     res.translations.forEach((t, x) => { got[group[x].n] = t.text.trim(); });
   }
   const out = {};
-  for (const j of jobs) out[j.n] = j.speech ? `[${unquote(got[j.n])}]` : got[j.n];
+  for (const j of jobs) out[j.n] = j.speech ? `[${polish(unquote(got[j.n]))}]` : polish(got[j.n]);
   for (let n = from + 1; n <= to; n++) if (isSeparator(src.lines[n - 1])) out[n] = src.lines[n - 1];
   // The chapter title (part 0): the words inside 『』 in the heading.
   let title = null;
@@ -142,10 +191,10 @@ export async function deeplPart({ d, src, plan, k }) {
   if (sub) {
     const body = { text: [plain(sub)], ...options(gid, o) };
     const res = await call(d, '/v2/translate', body);
-    calls++; chars += billed(res, body.text); title = unquote(res.translations[0]?.text ?? '') || null;
+    calls++; chars += billed(res, body.text); title = polish(unquote(res.translations[0]?.text ?? '')) || null;
   }
   const usd = isFreeKey(d.key) ? 0 : +(chars * PRO_USD_PER_CHAR).toFixed(5);
-  return { k, lines: out, title, terms: {}, usage: { input: chars, output: 0, cacheRead: 0, cacheWrite: 0, usd, calls }, model: 'deepl', ...(used ? { modelType: used } : {}) };
+  return { k, lines: out, title, terms: {}, usage: { input: chars, output: 0, cacheRead: 0, cacheWrite: 0, usd, calls }, model: 'deepl', glossary: !!gid, ...(used ? { modelType: used } : {}) };
 }
 
 export const deeplEstimate = (key, chars) => (isFreeKey(key) ? 0 : chars * PRO_USD_PER_CHAR);
