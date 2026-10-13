@@ -9,14 +9,10 @@
 //   translate --all [--yes]           every untranslated chapter (asks first unless --yes)
 //
 // Locally (calls Claude from this process; needs ANTHROPIC_API_KEY, or --mock for a dry run):
-//   eval <arc> <chapter> [--parts N] [--mock] [--out dir] [--replies dir]
+//   eval <arc> <chapter> [--parts N] [--mock] [--out dir]
 //                                     translate a chapter a translator has already done (from the Japanese
 //                                     original) and compare: speaker labels, names, omissions, style, chrF.
 //                                     Writes mtl.json, report.md and metrics.json to .routine/mtl-eval/a<arc>-c<ch>/.
-//                                     --replies: no API calls; each request is written to <dir>/req-<hash>.txt
-//                                     (system prompt in <dir>/system.txt) and answered by <dir>/reply-<hash>.txt
-//                                     from elsewhere (e.g. another Claude session). Exits with code 3 while a
-//                                     reply is missing; run it again once the reply is there.
 //   compare <mtl.json> <arc> <chapter> re-run the comparison on a saved translation
 //   prompt <arc> <chapter> [--part k]  write the exact prompt for one part to .routine/ (for inspection)
 //
@@ -25,7 +21,6 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseIndexPage, parseEpisode, storyEpisodes, episodeUrl, indexPageUrl, NAROU_API, PER_PAGE } from '../shared/syosetu.js';
 import { planParts, translatePart, assemble, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
@@ -88,29 +83,6 @@ async function reference(arc, num) {
   return { entry: toc.chapters[idx], ref, prevTail };
 }
 
-// --replies: a stand-in for the API that reads each reply from a file named after the request.
-function fileClient(dir) {
-  const create = async req => {
-    const user = req.messages[0].content;
-    const h = createHash('sha256').update(`${req.model}\n${user}`).digest('hex').slice(0, 12);
-    const reply = path.join(dir, `reply-${h}.txt`);
-    let text;
-    try { text = await fs.readFile(reply, 'utf8'); }
-    catch {
-      await fs.writeFile(path.join(dir, 'system.txt'), req.system[0].text);
-      await fs.writeFile(path.join(dir, `req-${h}.txt`), user);
-      throw Object.assign(new Error(`waiting for ${path.relative(root, reply)}`), { waiting: reply, request: path.join(dir, `req-${h}.txt`) });
-    }
-    return { content: [{ type: 'text', text }], usage: { input_tokens: Math.round((req.system[0].text.length + user.length) / 3), output_tokens: Math.round(text.length / 4) }, model: req.model, stop_reason: 'end_turn' };
-  };
-  return { beta: { messages: { create } }, messages: { create } };
-}
-// Fetch once, then reuse (re-running an eval in --replies mode shouldn't hit the sites again).
-async function memo(file, make) {
-  try { return JSON.parse(await fs.readFile(file, 'utf8')); }
-  catch { const v = await make(); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, JSON.stringify(v)); return v; }
-}
-
 // Speaker label → voice profile, via the preset cast's aliases.
 const owner = new Map();
 for (const [n, p] of Object.entries(PRESET_CAST.cast)) { owner.set(n, n); for (const a of p.aliases ?? []) owner.set(a, n); }
@@ -171,14 +143,12 @@ if (cmd === 'status') {
   const partsWanted = flag(args, '--parts');
   const partK = +(flag(args, '--part', 0));
   const mock = has(args, '--mock');
-  const repliesDir = flag(args, '--replies');
   const file = cmd === 'compare' ? args.shift() : null;
   const arc = +args[0], num = +args[1];
   if (!arc || !num) fail(`usage: ${cmd} ${file ? '<mtl.json> ' : ''}<arc> <chapter>`);
   const dir = outDir ?? path.join(root, '.routine', 'mtl-eval', `a${arc}-c${num}`);
   await fs.mkdir(dir, { recursive: true });
-  const cache = path.join(dir, 'cache');
-  const { entry, ref, prevTail } = await memo(path.join(cache, 'reference.json'), () => reference(arc, num));
+  const { entry, ref, prevTail } = await reference(arc, num);
   const env = { ...process.env, ...(mock ? { MTL_PROVIDER: 'mock' } : {}) };
   const cfg = settings(env);
 
@@ -190,7 +160,7 @@ if (cmd === 'status') {
     process.exit(0);
   }
 
-  const jp = await memo(path.join(cache, 'japanese.json'), () => jpChapter(arc, num));
+  const jp = await jpChapter(arc, num);
   const src = { title: jp.title, lines: jp.lines };
   const plan = { parts: planParts(src.lines, cfg.partChars) };
   if (cmd === 'prompt') {
@@ -201,8 +171,7 @@ if (cmd === 'status') {
     process.exit(0);
   }
 
-  if (repliesDir) await fs.mkdir(repliesDir, { recursive: true });
-  const client = repliesDir ? fileClient(path.resolve(repliesDir)) : makeClient(env);
+  const client = makeClient(env);
   const upto = partsWanted ? Math.min(+partsWanted, plan.parts.length) : plan.parts.length;
   console.log(`Arc ${arc} ch. ${num} (episode ${jp.episode}): ${src.lines.length} lines, ${plan.parts.length} parts; translating ${upto} with ${mock ? 'the mock model' : `${cfg.model} (effort ${cfg.effort})`}…`);
   const parts = [], done = {};
@@ -211,11 +180,7 @@ if (cmd === 'status') {
     const t0 = Date.now();
     let part;
     try { part = await translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail: prevTail }); }
-    catch (e) {
-      if (!e.waiting) throw e;
-      console.log(`WAITING part ${k + 1}: request ${path.relative(root, e.request)} → reply ${path.relative(root, e.waiting)}`);
-      process.exit(3);
-    }
+    catch (e) { if (e.declined) fail(e.message); throw e; }
     Object.assign(done, part.lines);
     terms = { ...terms, ...part.terms };
     parts.push(part);

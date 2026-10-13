@@ -174,13 +174,16 @@ test('a part that still has gaps after the repair is not saved', async () => {
   await assert.rejects(translatePart({ client, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} }), e => /could not be translated/.test(e.message) && e.calls.length === 2);
 });
 
-test('a declined part is retried once on the previous Sonnet; a cut-off reply asks for a split', async () => {
-  const ok = '<translation>\n[1] a\n[2] Rem: [b]\n[4] c\n</translation>';
-  const client = fakeClient([{ stop: 'refusal', details: { category: 'general_harms' } }, { text: ok }]);
-  const part = await translatePart({ client, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} });
-  assert.equal(client.calls[1].model, 'claude-sonnet-5');
-  assert.equal(client.calls[1].fallbacks, undefined);
-  assert.equal(part.lines[2], 'Rem: [b]');
+test('a decline stops the part: no other model, no repair request', async () => {
+  const refusal = fakeClient([{ stop: 'refusal', details: { category: 'general_harms' } }]);
+  await assert.rejects(translatePart({ client: refusal, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} }), e => e.declined && e.status === 422 && e.calls.length === 1);
+  assert.equal(refusal.calls.length, 1);
+  const explains = fakeClient([{ text: 'I can’t translate this whole chapter.' }]);
+  await assert.rejects(translatePart({ client: explains, cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} }), e => e.declined && /declined.*whole chapter/.test(e.message));
+  assert.equal(explains.calls.length, 1);
+});
+
+test('a cut-off reply asks for the part to be split', async () => {
   await assert.rejects(translatePart({ client: fakeClient([{ text: '<translation>\n[1] a', stop: 'max_tokens' }]), cfg: CFG, arc: 10, src: SRC, plan: PLAN, k: 0, done: {}, terms: {} }), e => e.tooLong);
 });
 

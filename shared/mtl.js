@@ -25,7 +25,6 @@ import { ownerId } from './audio.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
-const FALLBACK_MODEL = 'claude-sonnet-5';     // used once if the main model declines a part
 const LOCK_MS = 4 * 60 * 1000;                 // one part (plus a repair call) takes about one to two minutes
 const DEFAULT_CAP_USD = 30;
 // USD per million tokens: [input, output]. Cache writes (5 min) are 1.25× input, cache reads 0.1×.
@@ -226,17 +225,17 @@ async function callModel(client, { model, effort }, user) {
     system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: user }],
   };
-  // Server-side fallback covers some refusal categories on the main model; a decline it doesn't cover
-  // (fiction this violent can trip the general classifier) is retried once on the previous Sonnet.
-  let res = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+  const res = await client.beta.messages.create({ ...request, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
   const usage = [{ usage: res.usage, model: res.model }];
-  if (res.stop_reason === 'refusal' && model !== FALLBACK_MODEL) {
-    res = await client.messages.create({ ...request, model: FALLBACK_MODEL });
-    usage.push({ usage: res.usage, model: res.model });
-  }
-  if (res.stop_reason === 'refusal') throw Object.assign(new Error(`The model declined to translate this part (${res.stop_details?.category ?? 'no category'}).`), { status: 502 });
+  if (res.stop_reason === 'refusal') throw declined(`a ${res.stop_details?.category ?? 'policy'} refusal`, [{ usage }]);
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
   return { text, usage, model: res.model, stop: res.stop_reason };
+}
+
+// Claude may decline to translate (a refusal, or a reply that explains instead of translating, e.g. because
+// translating a whole chapter reproduces the book). That decision stands: no other model, no re-asking.
+function declined(reason, calls) {
+  return Object.assign(new Error(`Claude declined to translate this chapter (${String(reason).replace(/\s+/g, ' ').trim().slice(0, 280)}).`), { status: 422, declined: true, calls });
 }
 
 const ZERO = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, usd: 0, calls: 0 });
@@ -255,12 +254,14 @@ function addUp(calls) {
 // Translate part k: one call, then (only if lines are missing or untranslated) one repair call. A part
 // that still has gaps throws instead of being saved, so nothing is ever dropped silently.
 export async function translatePart({ client, cfg, arc, src, plan, k, done, terms, prevChapterTail }) {
-  const { from, to } = plan.parts[k];
   const calls = [];
-  let r = await callModel(client, cfg, partPrompt({ arc, src, plan, k, done, terms, prevChapterTail }));
-  calls.push(r);
+  // Every error carries the usage of the calls made so far (a decline on the repair request included).
+  const call = user => callModel(client, cfg, user).then(r => { calls.push(r); return r; }, e => { e.calls = [...calls, ...(e.calls ?? [])]; throw e; });
+  const { from, to } = plan.parts[k];
+  let r = await call(partPrompt({ arc, src, plan, k, done, terms, prevChapterTail }));
   if (r.stop === 'max_tokens') throw Object.assign(new Error(`part ${k + 1} was too long for one reply`), { status: 502, tooLong: true, calls });
   let got = parseReply(r.text);
+  if (!Object.keys(got.lines).length) throw declined(r.text || 'empty reply', calls);
   // A reply that numbered this part's lines from 1 instead of keeping the source numbers: map by order.
   const expected = to - from, keys = Object.keys(got.lines).map(Number).sort((a, b) => a - b);
   if (from > 0 && keys.length === expected && keys[0] === 1 && keys.at(-1) === expected) got = { ...got, lines: Object.fromEntries(keys.map(n => [n + from, got.lines[n]])) };
@@ -269,9 +270,9 @@ export async function translatePart({ client, cfg, arc, src, plan, k, done, term
   let bad = problems(src, from, to, lines);
   if (bad.length) {
     const all = { ...done, ...lines };
-    r = await callModel(client, cfg, repairPrompt({ arc, src, numbers: bad, done: all }));
-    calls.push(r);
+    r = await call(repairPrompt({ arc, src, numbers: bad, done: all }));
     const fix = parseReply(r.text);
+    if (!Object.keys(fix.lines).length) throw declined(r.text || 'empty reply', calls);
     for (const n of bad) if (fix.lines[n] != null) lines[n] = fix.lines[n];
     Object.assign(newTerms, fix.terms);
     bad = problems(src, from, to, lines);
@@ -453,7 +454,7 @@ export async function mtlChapter(request, env, entry, { prevId, nextId }) {
   return json({
     id: entry.id, order: entry.order, arc: entry.arc, title: entry.title, tocTitle: entry.title, sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     segments: [], stats: summarize([]), prevId, nextId,
-    mtl: { status: row?.status === 'error' ? 'error' : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null, configured: !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.MTL_PROVIDER === 'mock') },
+    mtl: { status: ['error', 'declined'].includes(row?.status) ? row.status : row?.done ? 'partial' : 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null, configured: !!(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || env.MTL_PROVIDER === 'mock') },
   }, 202);
 }
 
@@ -551,8 +552,9 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       }
       return json(progress(await state.get(id)));
     } catch (e) {
-      await state.update(id, { status: 'error', error: String(e.message ?? e).slice(0, 300) });
-      return json({ ...progress(await state.get(id)), status: 'error', error: String(e.message ?? e) }, e.status ?? 502);
+      const status = e.declined ? 'declined' : 'error';
+      await state.update(id, { status, error: String(e.message ?? e).slice(0, 300) });
+      return json({ ...progress(await state.get(id)), status, error: String(e.message ?? e) }, e.status ?? 502);
     } finally {
       await state.unlock(id);
     }

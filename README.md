@@ -126,6 +126,10 @@ switches to their translation automatically and a saved position on the machine 
   (so two devices never translate the same part) and the monthly spend in D1 (`mtl_chapters`, `mtl_usage`).
 - **Owner only**, like cloud audio: translating and reading these chapters needs the owner's sync code, and the
   responses are never put in the shared edge cache.
+- **Claude may decline.** Translating a whole chapter reproduces the novel in another language, and Claude can
+  refuse to do that for a copyrighted book. A declined chapter is marked as such in the reader with Claude's
+  reason; it isn't retried automatically, and the translator never switches models or rewords the request to get
+  around a decline.
 - **Cost**: about $0.3–0.6 per chapter. A monthly cap (`MTL_MONTHLY_USD`, default $30) refuses parts that would
   cross it; Settings → Machine translation shows this month's spend. Each MTL chapter has a **Translate again**
   button.
@@ -148,6 +152,12 @@ node scripts/mtl.mjs translate --all        # everything (asks first)
 ANTHROPIC_API_KEY=… node scripts/mtl.mjs eval 10 26 [--parts 2]   # translate a chapter WCT has done and compare
 node scripts/mtl-test.mjs                   # offline tests (no network, no API key)
 ```
+
+Evaluation so far (Oct 2026, without an API key, so Sonnet ran inside Claude Code): parts of Arc 7 ch. 48, Arc 8
+ch. 30, Arc 9 ch. 50 and Arc 10 ch. 24 were translated and compared with Witch Cult's translations. Every line was
+translated on the first request and nothing was left out. Speaker labels agreed on 79–93% of matched speech lines;
+most differences were WCT's `???` for speakers the narration hasn't revealed yet, which the prompt now asks for.
+chrF against WCT was 67–77. The test stopped when Claude declined one request on copyright grounds.
 
 `eval` writes the translation, a metrics file and a side-by-side review report (speaker-label agreement, names that
 differ, paragraphs with no counterpart, weak matches, style checks, chrF) to `.routine/mtl-eval/` (gitignored, it

@@ -365,7 +365,8 @@ const mtlFailed = new Map();                 // id → time of the last failure 
 let mtlWaiting = null;                       // {id, autoplay} while the open chapter is still being translated
 const isPending = ch => ch?.kind === 'mtl' && !ch.segments?.length;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const mtlCanStart = (id, ch) => sync.enabled && ch?.mtl?.configured !== false && !mtlJobs.has(id) && Date.now() - (mtlFailed.get(id) ?? 0) > 600_000;
+// A chapter Claude declined to translate is left alone: no automatic retries.
+const mtlCanStart = (id, ch) => sync.enabled && ch?.mtl?.configured !== false && ch?.mtl?.status !== 'declined' && !mtlJobs.has(id) && Date.now() - (mtlFailed.get(id) ?? 0) > 600_000;
 
 function mtlTranslate(id, { restart = false } = {}) {
   if (mtlJobs.has(id)) return mtlJobs.get(id);
@@ -392,7 +393,7 @@ function mtlTranslate(id, { restart = false } = {}) {
     }
   })();
   mtlJobs.set(id, job);
-  job.then(() => mtlFailed.delete(id), e => { mtlFailed.set(id, Date.now()); mtlShow(id, { status: 'error', error: e.message }); })
+  job.then(() => mtlFailed.delete(id), e => { mtlFailed.set(id, Date.now()); mtlShow(id, { status: e.info?.status === 'declined' ? 'declined' : 'error', error: e.message }); })
     .finally(() => mtlJobs.delete(id));
   return job;
 }
@@ -418,6 +419,7 @@ function renderPending() {
   let msg, retry = false;
   if (!sync.enabled) msg = 'Machine-translated chapters need sync turned on: Settings → Sync between devices.';
   else if (m.configured === false) msg = 'Machine translation isn’t set up on the server yet (it needs an ANTHROPIC_API_KEY secret).';
+  else if (m.status === 'declined') msg = m.error ?? 'Claude declined to translate this chapter.';
   else if (m.status === 'error' || m.status === 'quota') { msg = `The translation stopped: ${m.error ?? 'unknown error'}`; retry = true; }
   else if (m.status === 'busy') msg = `Another device is translating this chapter${total ? ` (part ${Math.min(done + 1, total)} of ${total})` : ''}…`;
   else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}…` : 'Starting the translation…';
