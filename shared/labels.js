@@ -56,7 +56,7 @@ Label each line the way WCT would at that point of the chapter: read in order, a
 - Labels are plain names: no colons, brackets, quotes or notes.
 
 # Pronouns
-The machine translation can't see gender in Japanese, which usually leaves pronouns out. In <pronouns>, list every character who appears in the chapter (speaking or not) with the pronoun the English narration should use for them: he, she, they or it. Use the same English names as your labels (for an unnamed character, the description you labelled them with; leave out ???). Decide from the Japanese (彼, 彼女, how the narration and other characters treat them) and the style guide: a crossdressing character gets he, unless the scene is seen through someone unaware of it.
+The machine translation can't see gender in Japanese, which usually leaves pronouns out, and spells names it doesn't know its own way. In <pronouns>, list every character who appears in the chapter (speaking or not) with the pronoun the English narration should use for them: he, she, they or it. Use the same English names as your labels (for an unnamed character, the description you labelled them with; leave out ???). After a character's name, give in parentheses their name in Japanese as this chapter writes it, so the translation spells it the same way; not for descriptions. Decide pronouns from the Japanese (彼, 彼女, how the narration and other characters treat them) and the style guide: a crossdressing character gets he, unless the scene is seen through someone unaware of it.
 
 # Reply
 One line for every number in <label_lines>, in order, inside <labels>; then the pronouns, one character per line; nothing else:
@@ -66,8 +66,9 @@ One line for every number in <label_lines>, in order, inside <labels>; then the 
 [15] ???
 </labels>
 <pronouns>
-Emilia: she
-Subaru: he
+Emilia (エミリア): she
+Subaru (スバル): he
+Bearded Man: he
 </pronouns>
 
 # Speaker list
@@ -139,30 +140,41 @@ export function parseLabels(text, want) {
   return labels;
 }
 
-// {English name: 'he' | 'she' | 'they' | 'it'} from the <pronouns> part of the reply.
-export function parsePronouns(text) {
+// [{name, jp, pronoun}] from the <pronouns> part of the reply ("Emilia (エミリア): she"; jp only for names).
+export function parseCast(text) {
   const body = (text.match(/<pronouns>([\s\S]*?)(?:<\/pronouns>|$)/) ?? [])[1] ?? '';
-  const out = {};
+  const out = [];
   for (const raw of body.split('\n')) {
-    const m = raw.trim().replace(/^[-•]\s*/, '').match(/^(.{1,40}?)\s*[:：]\s*(he|she|they|it)\b/i);
-    if (m && m[1] !== '???' && !JP.test(m[1]) && NAME.test(m[1])) out[m[1]] = m[2].toLowerCase();
+    const m = raw.trim().replace(/^[-•]\s*/, '').match(/^(.{1,40}?)\s*(?:[(（]([^()（）]{1,20})[)）])?\s*[:：]\s*(he|she|they|it)\b/i);
+    if (!m) continue;
+    const name = m[1].trim(), jp = m[2]?.trim();
+    if (name !== '???' && !JP.test(name) && NAME.test(name) && !out.some(c => c.name === name)) out.push({ name: normalizeLabel(name), ...(jp && JP.test(jp) ? { jp } : {}), pronoun: m[3].toLowerCase() });
   }
   return out;
 }
+// {English name: 'he' | 'she' | 'they' | 'it'}.
+export const parsePronouns = text => Object.fromEntries(parseCast(text).map(c => [c.name, c.pronoun]));
 
-// DeepL custom instructions (at most `room`, 300 characters each) that pin each character's pronouns.
+// DeepL custom instructions (at most `room`, 300 characters each) that pin each character's English spelling
+// ("リアラ → Reala") and pronouns ("Reala she/her"). Takes the cast from parseCast, or a {name: pronoun} map.
+// Japanese stays out of the pronoun list: written as "Ram (ラム)", DeepL copied the Japanese into the text.
+// When room is short, pronouns come first: wrong pronouns were the commoner error.
 const FORMS = { he: 'he/him', she: 'she/her', they: 'they/them', it: 'it/its' };
-export function pronounInstructions(pronouns = {}, room = 6) {
-  const out = [];
-  let cur = '';
-  for (const [name, p] of Object.entries(pronouns)) {
-    const item = `${name} ${FORMS[p]}`;
-    const head = out.length ? 'More pronouns: ' : 'Pronouns for the characters (use exactly these): ';
-    if (cur && (cur + '; ' + item + '.').length > 300) { out.push(cur + '.'); cur = ''; if (out.length >= room) return out; }
-    cur = cur ? `${cur}; ${item}` : head + item;
-  }
-  if (cur && out.length < room) out.push(cur + '.');
-  return out;
+export function pronounInstructions(cast = [], room = 6) {
+  const list = Array.isArray(cast) ? cast : Object.entries(cast).map(([name, pronoun]) => ({ name, pronoun }));
+  const pack = (head, more, items) => {
+    const out = [];
+    let cur = '';
+    for (const it of items) {
+      if (cur && (`${cur}; ${it}.`).length > 300) { out.push(`${cur}.`); cur = ''; }
+      cur = cur ? `${cur}; ${it}` : (out.length ? more : head) + it;
+    }
+    if (cur) out.push(`${cur}.`);
+    return out;
+  };
+  const pronouns = pack('Pronouns for the characters (use exactly these): ', 'More pronouns: ', list.map(c => `${c.name} ${FORMS[c.pronoun]}`));
+  const names = pack('Spell these names exactly so in English: ', 'More names: ', list.filter(c => c.jp && c.jp !== c.name).map(c => `${c.jp} → ${c.name}`));
+  return [...pronouns, ...names].slice(0, room);
 }
 
 // Puts the labels on the translated lines: [text] → Name: [text]; a line nobody says becomes narration.

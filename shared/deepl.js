@@ -21,7 +21,7 @@ const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
 
 // Bump when a change alters what deeplPart returns for the same input (the eval cache is keyed on it).
-export const ENGINE_VERSION = 'd3';
+export const ENGINE_VERSION = 'd4';
 // Custom instructions for the quality-optimized model (DeepL allows ten, 300 characters each). Honorifics
 // are left to the glossary: an instruction to keep them made DeepL add suffixes the Japanese doesn't have.
 export const DEEPL_INSTRUCTIONS = [
@@ -57,6 +57,9 @@ export function glossaryFromGuide(guide = STYLE_GUIDE) {
   const add = (jp, en) => {
     jp = jp.replace(/《[^》]*》/g, '').replace(/[“”"「」『』]/g, '').trim(); en = en.replace(/\s+/g, ' ').trim();
     if (jp.length < 2 || !JP.test(jp) || /[<>（()）\tX]/.test(jp) || !en || JP.test(en) || /[<>\t]|TBD|n\/a|^--$/i.test(en) || out.has(jp)) return;
+    // Two-kana names (ミミ, ライ, マナ) match inside other words (ミミズ "earthworm" became "Mimi"); DeepL gets these
+    // names right by itself, and Claude's reading of a chapter pins the ones that appear in it.
+    if (/^[ァ-ヺー]{1,2}$/.test(jp)) return;
     out.set(jp, en);
   };
   // A note's English must look like a name or title ("Witch of Glaciation", "Gar-bo"), not a remark.

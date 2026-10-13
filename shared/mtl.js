@@ -31,7 +31,7 @@ import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_L
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, DEEPL_DEFAULTS } from './deepl.js';
-import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parsePronouns, pronounInstructions, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
+import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -288,7 +288,8 @@ export async function translatePart({ client, cfg, arc, src, plan, k, done, term
   if (client.deepl) {
     // Claude's reading of the chapter, when there is one: who says each line, and each character's pronouns.
     const o = { ...DEEPL_DEFAULTS, ...client.deepl.opts };
-    const pronouns = o.model && hints.pronouns ? pronounInstructions(hints.pronouns, 10 - (o.instructions?.length ?? 0)) : [];
+    const cast = hints.cast ?? hints.pronouns;
+    const pronouns = o.model && cast ? pronounInstructions(cast, 10 - (o.instructions?.length ?? 0)) : [];
     return deeplPart({ d: { ...client.deepl, opts: { ...o, instructions: [...(o.instructions ?? []), ...pronouns] }, ...(hints.speakers ? { speakers: hints.speakers } : {}) }, src, plan, k });
   }
   const calls = [];
@@ -341,7 +342,8 @@ export async function labelChapter({ client, cfg, arc, src, known = [] }) {
     if (r.stop === 'max_tokens') throw Object.assign(new Error('the speaker labels were cut off'), { status: 502, calls });
     return { status: 'declined', labels: {}, usage: addUp(calls), model: r.model, reason: declined(r.text || 'empty reply', calls, task).message };
   }
-  return { status: 'done', labels, pronouns: parsePronouns(r.text), usage: addUp(calls), model: r.model };
+  const cast = parseCast(r.text);
+  return { status: 'done', labels, cast, pronouns: Object.fromEntries(cast.map(c => [c.name, c.pronoun])), usage: addUp(calls), model: r.model };
 }
 
 // A generous estimate of one labeling request, for the budget check: the cached system prompt written
@@ -741,7 +743,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
             prevChapterTail = (prev.segments ?? []).filter(s => s.type !== 'break').slice(-30).map(s => s.type === 'dialogue' ? `${s.speaker ?? '(unnamed)'}: [${s.text}]` : s.text);
           } catch { /* previous chapter not available (e.g. not translated yet): no context */ }
         }
-        const hints = labeled?.status === 'done' ? { speakers: labeled.labels, pronouns: labeled.pronouns } : {};
+        const hints = labeled?.status === 'done' ? { speakers: labeled.labels, cast: labeled.cast, pronouns: labeled.pronouns } : {};
         let part;
         try {
           part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail, hints });

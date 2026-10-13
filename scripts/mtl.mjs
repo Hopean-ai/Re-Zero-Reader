@@ -7,6 +7,7 @@
 //   translate <id…>                   translate those chapters on the server; waits until each is done
 //   translate --ahead N               the next N untranslated chapters after the account's reading position
 //   translate --all [--yes]           every untranslated chapter (asks first unless --yes)
+//   translate <id…> --restart         translate those chapters again (like Translate again in the reader)
 //   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
 //
 // Checking the translator against a chapter a translator has already done, through the deployed server
@@ -35,7 +36,7 @@ import { fileURLToPath } from 'node:url';
 import { parseIndexPage, parseEpisode, storyEpisodes, episodeUrl, indexPageUrl, NAROU_API, PER_PAGE } from '../shared/syosetu.js';
 import { planParts, translatePart, assemble, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
 import { deeplPart, DEEPL_INSTRUCTIONS, ENGINE_VERSION, glossaryEntries } from '../shared/deepl.js';
-import { LABEL_SYSTEM, labelPrompt, parseLabels, parsePronouns, pronounInstructions, speechLines } from '../shared/labels.js';
+import { LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, speechLines } from '../shared/labels.js';
 import { classifyBlock, isSeparator } from '../shared/parse.js';
 import { PRESET_CAST } from '../public/js/presets.js';
 import { STYLE_GUIDE } from '../shared/mtl-guide.js';
@@ -190,8 +191,8 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
       throw new Error(r.body.error ?? `HTTP ${r.status}`);
     });
   }
-  const pronouns = withPronouns && lab && !lab.declined ? parsePronouns(lab.text) : null;
-  if (pronouns) o = { ...o, instructions: [...(o.instructions ?? []), ...pronounInstructions(pronouns)] };
+  const pronouns = withPronouns && lab && !lab.declined ? parseCast(lab.text) : null;
+  if (pronouns) o = { ...o, instructions: [...(o.instructions ?? []), ...pronounInstructions(pronouns, 10 - (o.instructions?.length ?? 0))] };
   const st = await api('GET', '/mtl/status');
   if (!st.ok) fail(st.body.error);
   const plan = { parts: planParts(src.lines, settings({}).partChars) };
@@ -220,7 +221,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   let verdict = null;
   if (judge) verdict = await judgeChapter(dir, src, parts, chapter, refSegs, res);
   const out = `${tag}${upto < plan.parts.length ? `-p${upto}` : ''}${withLabels ? '-labels' : ''}`;
-  if (pronouns && !quiet) console.log(`  pronouns: ${Object.keys(pronouns).length} characters`);
+  if (pronouns && !quiet) console.log(`  cast: ${pronouns.length} characters, ${pronouns.filter(c => c.jp).length} with a Japanese name`);
   await fs.writeFile(path.join(dir, `mtl-${out}.json`), JSON.stringify(chapter, null, 1));
   await fs.writeFile(path.join(dir, `report-${out}.md`), reportMarkdown(`Arc ${arc} chapter ${num} (DeepL ${tag}) vs ${ref.title}`, res, { reference: entry.id, episode: src.url, parts: `${upto}/${plan.parts.length}`, deepl: o }));
   const m = res.metrics;
@@ -255,7 +256,7 @@ if (cmd === 'status') {
 
 } else if (cmd === 'translate' || cmd === 'relabel') {
   const relabel = cmd === 'relabel';
-  const ahead = !relabel && flag(args, '--ahead'), all = !relabel && has(args, '--all'), yes = has(args, '--yes');
+  const ahead = !relabel && flag(args, '--ahead'), all = !relabel && has(args, '--all'), yes = has(args, '--yes'), restart = !relabel && has(args, '--restart');
   const toc = await publicJson('/toc');
   let ids = args;
   if (ahead || all) {
@@ -275,9 +276,10 @@ if (cmd === 'status') {
   for (const id of ids) {
     if (!toc.chapters.some(c => c.id === id && c.kind === 'mtl')) fail(`${id} is not a machine-translation chapter`);
     process.stdout.write(`${id}: `);
-    let uploaded = false;
+    let uploaded = false, again = restart;
     for (let tries = 0; ;) {
-      const r = await api('POST', '/mtl/translate', { id, ...(relabel ? { relabel: true } : {}) });
+      const r = await api('POST', '/mtl/translate', { id, ...(relabel ? { relabel: true } : {}), ...(again ? { restart: true } : {}) });
+      if (r.body.status !== 'busy') again = false;
       const b = r.body;
       if (b.status === 'done') { console.log(`done${b.title ? ` (${b.title})` : ''}${b.labels ? `, speaker labels ${b.labels.status}${b.labels.reason ? `: ${b.labels.reason}` : ''}` : ''}${b.error ? ` (${b.error})` : ''}`); break; }
       if (b.status === 'busy') { process.stdout.write('(busy) '); await new Promise(res => setTimeout(res, (b.retryAfter ?? 15) * 1000)); continue; }
