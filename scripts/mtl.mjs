@@ -9,6 +9,7 @@
 //   translate --all [--yes]           every untranslated chapter (asks first unless --yes)
 //   translate <id…> --restart         translate those chapters again (like Translate again in the reader)
 //   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
+//   reassemble <id…>                  rebuild finished chapters from their stored parts (after a fix to assembly)
 //
 // Checking the translator against a chapter a translator has already done, through the deployed server
 // (its DEEPL_API_KEY and ANTHROPIC_API_KEY, via POST /api/mtl/eval; results cached in .routine/mtl-eval/):
@@ -217,6 +218,9 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
     refSegs = cut === -1 ? refSegs : refSegs.slice(0, cut + 1);
   }
   const res = compare(chapter.segments, refSegs, { canon, named });
+  // How the speech will look in the reader: a leading colon or quote, or quotes that don't pair up, is a bug.
+  const malformed = chapter.segments.filter(x => x.type === 'dialogue' && (/^[:：“”"「」『』]/.test(x.text) || (x.text.match(/“/g) ?? []).length !== (x.text.match(/”/g) ?? []).length)).length;
+  if (malformed) console.log(`  WARNING: ${malformed} speech lines look malformed (a leading colon or quote, or quotes that don't pair up)`);
   if (parts.some(p => p.glossary === false)) console.log(`  WARNING: a part was translated without the glossary`);
   let verdict = null;
   if (judge) verdict = await judgeChapter(dir, src, parts, chapter, refSegs, res);
@@ -226,7 +230,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   await fs.writeFile(path.join(dir, `report-${out}.md`), reportMarkdown(`Arc ${arc} chapter ${num} (DeepL ${tag}) vs ${ref.title}`, res, { reference: entry.id, episode: src.url, parts: `${upto}/${plan.parts.length}`, deepl: o }));
   const m = res.metrics;
   const row = { arc, num, parts: `${upto}/${plan.parts.length}`, chars: parts.reduce((s, p) => s + (p.usage?.input ?? 0), 0), chrF: m.chrF, coverage: m.coverage, lengthRatio: m.lengthRatio,
-    modelType: parts.map(p => p.modelType).find(Boolean) ?? null, labels: m.speakerAgreement, labelUsd: labeled?.usage?.usd ?? 0, labeledLines: labeled ? `${Object.keys(labeled.labels).length}/${labeled.want}` : null, judge: verdict };
+    modelType: parts.map(p => p.modelType).find(Boolean) ?? null, malformed, labels: m.speakerAgreement, labelUsd: labeled?.usage?.usd ?? 0, labeledLines: labeled ? `${Object.keys(labeled.labels).length}/${labeled.want}` : null, judge: verdict };
   await fs.writeFile(path.join(dir, `metrics-${out}.json`), JSON.stringify({ ...row, metrics: m }, null, 1));
   if (!quiet) {
     console.log(`Arc ${arc} ch. ${num}: ${row.parts} parts, ${row.chars} DeepL chars${row.modelType ? ` (${row.modelType})` : ''} · chrF ${m.chrF} · coverage ${m.coverage} · length ${m.lengthRatio}`);
@@ -252,6 +256,13 @@ if (cmd === 'status') {
   for (const c of mtl) {
     const r = rows.get(c.id);
     console.log(`  ${c.id.padEnd(30)} ${(r?.status ?? 'new').padEnd(8)} ${r?.parts ? `${r.done}/${r.parts}`.padEnd(6) : ''.padEnd(6)} ${r?.cost ? `$${r.cost.toFixed(2)}`.padEnd(7) : ''.padEnd(7)} ${c.title}${r?.error ? `  (${r.error})` : ''}`);
+  }
+
+} else if (cmd === 'reassemble') {
+  if (!args.length) fail('usage: reassemble <id…>');
+  for (const id of args) {
+    const r = await api('POST', '/mtl/translate', { id, reassemble: true });
+    console.log(`${id}: ${r.ok ? `rebuilt (${r.body.title})` : `${r.body.error ?? `HTTP ${r.status}`}`}`);
   }
 
 } else if (cmd === 'translate' || cmd === 'relabel') {

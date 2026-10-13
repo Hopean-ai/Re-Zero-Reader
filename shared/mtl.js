@@ -13,7 +13,8 @@
 //
 //   GET  /api/chapter/mtl--…        the translated chapter, or 202 {mtl: {status, done, total}} (owner only)
 //   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only;
-//                                   {relabel: true} redoes speaker labels that were skipped or failed
+//                                   {relabel: true} redoes speaker labels that were skipped or failed;
+//                                   {reassemble: true} rebuilds a finished chapter from its stored parts
 //   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
 //   POST /api/mtl/eval              relay for `scripts/mtl.mjs eval`: DeepL / Claude requests with the server's
 //                                   keys, to check the translator against existing translations (owner only)
@@ -30,7 +31,7 @@ import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
-import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, DEEPL_DEFAULTS } from './deepl.js';
+import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, DEEPL_DEFAULTS } from './deepl.js';
 import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
@@ -364,7 +365,7 @@ export function mtlHeading(entry, enTitle) {
 // `labeled`: the speaker-label step's result for a DeepL chapter (labelChapter), or null.
 export async function assemble(entry, src, parts, meta = {}, labeled = null) {
   let lines = {};
-  for (const p of parts) Object.assign(lines, p.lines);
+  for (const p of parts) for (const [n, l] of Object.entries(p.lines)) lines[n] = repairSpeech(l);
   if (labeled) lines = applyLabels(lines, labeled.labels);
   const blocks = src.lines.map((l, i) => ({ tag: 'p', text: isSeparator(l) ? '※ ※ ※' : lines[i + 1] }));
   const segments = blocksToSegments(blocks).map((s, i) => ({ ...s, i }));
@@ -667,13 +668,32 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {
-    const { id, restart = false, relabel = false } = await request.json();
+    const { id, restart = false, relabel = false, reassemble = false } = await request.json();
     const { value: toc } = await getToc();
     const idx = toc.chapters.findIndex(c => c.id === id);
     const entry = toc.chapters[idx];
     if (!entry || entry.kind !== 'mtl') return json({ error: `not a machine-translation chapter: ${id}` }, 404);
     const store = blobs(env);
     const progress = row => ({ id, status: row?.status ?? 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null });
+    // Put a finished chapter together again from its stored parts and labels (no DeepL or Claude calls), so
+    // fixes to assembly reach chapters already translated.
+    if (reassemble) {
+      const finished = await store.get(`mtl/${id}/chapter.json`);
+      if (!finished?.mtl?.job) return json({ error: `${id} isn't translated yet` }, 409);
+      if (!(await state.lock(id))) return json({ ...progress(await state.get(id)), status: 'busy', retryAfter: 15 });
+      try {
+        const job = finished.mtl.job, base = `mtl/${id}/${job}`;
+        const [plan, src] = [await store.get(`${base}/plan.json`), await store.get(`mtl/${id}/src.json`)];
+        const parts = [];
+        for (let k = 0; k < (plan?.parts.length ?? 0); k++) { const p = await store.get(`${base}/p${k}.json`); if (!p) break; parts.push(p); }
+        if (!plan || !src || parts.length !== plan.parts.length) return json({ error: `the stored parts of ${id} are incomplete` }, 409);
+        const labeled = plan.labels ? await store.get(`${base}/labels.json`) : null;
+        const chapter = await assemble(entry, src, parts, { job, costUsd: finished.mtl.costUsd ?? 0 }, labeled);
+        await store.put(`mtl/${id}/chapter.json`, chapter);
+        await onDone?.(id);
+        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, reassembled: true });
+      } finally { await state.unlock(id); }
+    }
     if (!restart) {
       // Finished, unless a newer job (Translate again) is still running: then keep going with that one.
       // Relabel goes on with the finished job when its speaker labels were skipped or failed.

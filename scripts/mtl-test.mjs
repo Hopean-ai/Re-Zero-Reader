@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
 import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter } from '../shared/mtl.js';
 import { speechLines, parseLabels, applyLabels, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM } from '../shared/labels.js';
-import { deeplPart, polish, wordless, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
+import { deeplPart, polish, wordless, speechText, repairSpeech, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
 import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
@@ -326,7 +326,7 @@ test('comparison: alignment, speaker agreement, chrF', () => {
 // DeepL's answer in the stubs: plain texts, or an XML document with one <l> per line (speaker tags kept).
 const fakeEn = t => (t === '本当に？' || t === '「本当に？」' ? '“Really?”' : `EN(${t})`);
 const fakeTranslate = body => (body.tag_handling === 'xml'
-  ? body.text.map(t => ({ text: t.replace(/<l i="(\d+)">(<sp>[\s\S]*?<\/sp>)?([\s\S]*?)<\/l>/g, (_, n, sp = '', x) => `<l i="${n}">${sp}${fakeEn(x)}</l>`) }))
+  ? body.text.map(t => ({ text: t.replace(/<l i="(\d+)">(<sp>[\s\S]*?<\/sp>)?([\s\S]*?)<\/l>/g, (_, n, sp = '', x) => `<l i="${n}">${sp ? `${sp}: ` : ''}${fakeEn(x)}</l>`) }))
   : body.text.map(t => ({ text: fakeEn(t) })));
 function stubDeepL(log, claude = null) {
   const real = globalThis.fetch;
@@ -669,4 +669,40 @@ test('DeepL: the title gets a title instruction; a line DeepL pads out is redone
     assert.match(log.at(-1).custom_instructions[0], /title of a chapter/);
     assert.equal(part.title, 'EN(前哨)');
   } finally { globalThis.fetch = real; }
+});
+
+test('speech lines: DeepL\'s script-style "<sp>Name</sp>: “…”" comes down to the words; stored "[: “…]" lines are repaired', () => {
+  assert.equal(speechText('<sp>Mimi</sp>: “The leader charges in.”'), 'The leader charges in.');
+  assert.equal(speechText('<sp>Subaru</sp>：「Hey」'), 'Hey');
+  assert.equal(speechText('“Plain.”'), 'Plain.');
+  assert.equal(repairSpeech('[: “The leader charges in.]'), '[The leader charges in.]');
+  assert.equal(repairSpeech('[: “He said “go” and left.]'), '[He said “go” and left.]');
+  assert.equal(repairSpeech('[Fine.]'), '[Fine.]');
+  assert.equal(repairSpeech('Mimi: [Fine.]'), 'Mimi: [Fine.]');
+});
+
+test('API: reassemble rebuilds a finished chapter from its stored parts, without DeepL or Claude', async () => {
+  const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' }));
+  try {
+    const { env, kv, r2 } = memoryEnv(LABEL_ENV);
+    const toc = kv.get('toc:v4:p3');
+    const translate = body => call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', ...body } });
+    await translate();
+    let r = await translate();
+    assert.equal(r.body.status, 'done');
+    kv.set('toc:v4:p3', toc);
+    assert.deepEqual((await call(env, '/api/chapter/mtl--a10-c2')).body.segments.find(x => x.type === 'dialogue').text, 'Really?');
+    // A part stored in the broken form (before the fix), as the first live chapters were.
+    const job = JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job;
+    const key = `mtl/mtl--a10-c2/${job}/p0.json`, p0 = JSON.parse(r2.get(key));
+    r2.set(key, JSON.stringify({ ...p0, lines: { ...p0.lines, 2: '[: “Really?]' } }));
+    const calls = log.length;
+    r = await translate({ reassemble: true });
+    assert.deepEqual([r.body.status, r.body.reassembled], ['done', true]);
+    assert.equal(log.length, calls);                                        // nothing asked of DeepL or Claude
+    kv.set('toc:v4:p3', toc);
+    const said = (await call(env, '/api/chapter/mtl--a10-c2')).body.segments.find(x => x.type === 'dialogue');
+    assert.deepEqual([said.speaker, said.text], ['Emilia', 'Really?']);
+    assert.equal((await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c1', reassemble: true } })).status, 404);
+  } finally { restore(); }
 });

@@ -21,7 +21,7 @@ const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
 
 // Bump when a change alters what deeplPart returns for the same input (the eval cache is keyed on it).
-export const ENGINE_VERSION = 'd4';
+export const ENGINE_VERSION = 'd5';
 // Custom instructions for the quality-optimized model (DeepL allows ten, 300 characters each). Honorifics
 // are left to the glossary: an instruction to keep them made DeepL add suffixes the Japanese doesn't have.
 export const DEEPL_INSTRUCTIONS = [
@@ -155,6 +155,20 @@ const escXml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g,
 const unescXml = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 // A translated speech line without the quotes DeepL put around it.
 const unquote = t => t.trim().replace(/^["“「『]\s*/, '').replace(/\s*["”」』]$/, '');
+// A speech line as DeepL returns it, down to the words: with a speaker tag DeepL writes the line script-style
+// (<sp>Mimi</sp>: “…”), so the tag, the colon after it and the quotes all go.
+export const speechText = t => unquote(t.replace(/<sp>[\s\S]*?<\/sp>/g, '').replace(/^\s*[:：]\s*/, ''));
+// Speech lines stored before that was handled look like "[: “words…]": the colon, and an opening quote whose
+// closing one was taken off. Assembly puts them right.
+export function repairSpeech(line) {
+  const m = typeof line === 'string' && line.match(/^\[\s*[:：]\s*([\s\S]*)\]$/);
+  if (!m) return line;
+  let t = m[1];
+  const opens = (t.match(/[“「『]/g) ?? []).length, closes = (t.match(/[”」』]/g) ?? []).length;
+  if (/^[“「『]/.test(t) && opens > closes) t = t.slice(1).trimStart();
+  else if (/^["“「『]/.test(t) && /["”」』]$/.test(t)) t = unquote(t);
+  return `[${t}]`;
+}
 
 // WCT punctuation (style guide, Formatting): ―― for em dashes, with a space after it between words and none
 // before it; a single … for any ellipsis; ASCII ! ? , : ( ); “” for leftover Japanese quotes.
@@ -218,7 +232,7 @@ export async function deeplPart({ d, src, plan, k }) {
     const body = { text: [xml], ...options(gid, o), tag_handling: 'xml', tag_handling_version: 'v2', outline_detection: false, splitting_tags: ['l'], ...(d.speakers ? { ignore_tags: ['sp'] } : {}), ...(context ? { context } : {}) };
     const res = await translate(body);
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
-    for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2].replace(/<sp>[\s\S]*?<\/sp>\s*/g, '')).trim();
+    for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2]).trim();
   }
   // A line far longer than its Japanese could hold (English runs about 2.7 times the Japanese, 5.4 at most in the
   // evaluation) is DeepL elaborating: it's done again below without the custom instructions.
@@ -237,7 +251,7 @@ export async function deeplPart({ d, src, plan, k }) {
     res.translations.forEach((t, x) => { got[group[x].n] = t.text.trim(); });
   }
   const out = {};
-  for (const j of jobs) out[j.n] = j.speech ? `[${polish(unquote(got[j.n]))}]` : polish(got[j.n]);
+  for (const j of jobs) out[j.n] = j.speech ? `[${polish(speechText(got[j.n]))}]` : polish(got[j.n].replace(/<sp>[\s\S]*?<\/sp>\s*/g, ''));
   for (let n = from + 1; n <= to; n++) if (isSeparator(src.lines[n - 1])) out[n] = src.lines[n - 1];
   // The chapter title (part 0): the words inside 『』 in the heading.
   let title = null;
