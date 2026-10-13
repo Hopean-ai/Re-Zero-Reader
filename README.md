@@ -124,8 +124,9 @@ switches to their translation automatically and a saved position on the machine 
   server-side fallback, and anything it doesn't cover is retried once on `claude-sonnet-5`.
 - **Storage**: Japanese source, parts and the finished chapter in R2 under `mtl/<id>/`; per-chapter state, locks
   (so two devices never translate the same part) and the monthly spend in D1 (`mtl_chapters`, `mtl_usage`).
-- **Owner only**, like cloud audio: translating and reading these chapters needs the owner's sync code, and the
-  responses are never put in the shared edge cache.
+- **Personal use only, locked behind cloud voice access**: translating or reading these chapters goes through the
+  same owner check as generated audio (`cloudAccess` in `shared/audio.js`, `OWNER_NS`), responses are never put in
+  the shared edge cache, and the prompt states that the translations are solely for the owner's personal use.
 - **Claude may decline.** Translating a whole chapter reproduces the novel in another language, and Claude can
   refuse to do that for a copyrighted book. A declined chapter is marked as such in the reader with Claude's
   reason; it isn't retried automatically, and the translator never switches models or rewords the request to get

@@ -827,7 +827,7 @@ function renderSettings() {
 }
 async function renderMtlBox() {
   const box = $('#mtlBox'); if (!box) return;
-  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's translated from the Japanese web novel by Claude, following the Witch Cult Translations style guide, and kept for all your devices. When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Needs sync turned on.'}</p><p class="note" id="mtlUse"></p>`;
+  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's translated from the Japanese web novel by Claude, following the Witch Cult Translations style guide, and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
   if (!sync.enabled) return;
   try {
     const j = await getJSON(`${API}/mtl/status`, { 'x-sync-code': sync.code });

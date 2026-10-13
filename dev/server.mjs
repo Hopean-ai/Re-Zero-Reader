@@ -47,7 +47,7 @@ const AUDIO = {
   },
 };
 const ENV = { CACHE, ASSETS, AUDIO, ...Object.fromEntries(['TTS_PROVIDER', 'GOOGLE_TTS_KEY', 'OWNER_NS', 'ALLOW_OPEN_AUDIO', 'FREE_CAPS', 'CAP_MARGIN', 'BATCH_SIZE',
-  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'MTL_PROVIDER', 'MTL_MODEL', 'MTL_EFFORT', 'MTL_PART_CHARS', 'MTL_MONTHLY_USD', 'ALLOW_OPEN_MTL'].filter(k => process.env[k] != null).map(k => [k, process.env[k]])) };
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'MTL_PROVIDER', 'MTL_MODEL', 'MTL_EFFORT', 'MTL_PART_CHARS', 'MTL_MONTHLY_USD'].filter(k => process.env[k] != null).map(k => [k, process.env[k]])) };
 // Credential-proxy mode for local testing (no raw key in this process).
 if (process.env.CUSTOM_CRED_TEXTTOSPEECH_GOOGLEAPIS_COM_URL) {
   ENV.TTS_BASE_URL = process.env.CUSTOM_CRED_TEXTTOSPEECH_GOOGLEAPIS_COM_URL;

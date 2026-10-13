@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
 import { planParts, parseReply, problems, translatePart, assemble, costOf, settings } from '../shared/mtl.js';
 import { handleApi } from '../shared/api.js';
+import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
 
 test('kanji and full-width numbers', () => {
@@ -218,7 +219,7 @@ const call = async (env, p, { body, code } = {}) => {
 };
 
 test('API: pending → translate → finished chapter; owner only; replaced chapters redirect', async () => {
-  const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_MTL: '1' });
+  const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1' });
   const toc = kv.get('toc:v3:p3');
   let r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.status, 202);
@@ -243,7 +244,7 @@ test('API: pending → translate → finished chapter; owner only; replaced chap
 });
 
 test('API: Translate again runs a new job to the end while the old translation keeps being served', async () => {
-  const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_MTL: '1', MTL_PART_CHARS: '1500' });
+  const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PART_CHARS: '1500' });
   const toc = kv.get('toc:v3:p3');
   r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ title: SRC.title, lines: Array.from({ length: 60 }, (_, i) => `行${i}。`.repeat(20)) }));
   const run = async restart => { let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart } }); for (let i = 0; i < 10 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } }); kv.set('toc:v3:p3', toc); return r; };
@@ -261,15 +262,24 @@ test('API: Translate again runs a new job to the end while the old translation k
   assert.notEqual(JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job, first);
 });
 
-test('API: locked without the owner sync code; budget cap refuses before calling the model', async () => {
-  const locked = memoryEnv({ OWNER_NS: '0123456789abcdef0123456789abcdef' }).env;
+test('API: locked behind cloud voice access; budget cap refuses before calling the model', async () => {
+  const owner = await ownerId('OWNR-CODE-1234');
+  const { env: locked } = memoryEnv({ OWNER_NS: owner });
   assert.equal((await call(locked, '/api/chapter/mtl--a10-c2')).body.code, 'nosync');
   assert.equal((await call(locked, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' }, code: 'AAAA-BBBB-CCCC' })).body.code, 'forbidden');
-  const broke = memoryEnv({ ALLOW_OPEN_MTL: '1', MTL_MONTHLY_USD: '0.01' }).env;
+  assert.equal((await call(memoryEnv().env, '/api/chapter/mtl--a10-c2', { code: 'OWNR-CODE-1234' })).body.code, 'locked');
+  // The same codes are let in or kept out as for cloud audio.
+  for (const code of ['OWNR-CODE-1234', 'AAAA-BBBB-CCCC']) {
+    const audio = await call(locked, '/api/audio/whoami', { code }).then(() => call(locked, '/api/audio/usage', { code }));
+    const mtl = await call(locked, '/api/mtl/status', { code });
+    assert.equal(audio.status === 403, mtl.status === 403, code);
+  }
+  assert.equal((await call(locked, '/api/chapter/mtl--a10-c2', { code: 'OWNR-CODE-1234' })).status, 202);
+  const broke = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_MONTHLY_USD: '0.01' }).env;
   const r = await call(broke, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
   assert.equal(r.status, 429);
   assert.equal(r.body.status, 'quota');
-  const off = memoryEnv({ ALLOW_OPEN_MTL: '1', MTL_PROVIDER: '' }).env;
+  const off = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PROVIDER: '' }).env;
   assert.equal((await call(off, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } })).status, 501);
 });
 

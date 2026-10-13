@@ -14,14 +14,15 @@
 // Storage: blobs in R2 (env.AUDIO) under mtl/<id>/ — src.json (the Japanese lines), <job>/plan.json,
 // <job>/p<k>.json (translated lines), chapter.json (the finished chapter) — plus mtl/terms.json, the
 // names learned so far. Chapter state, locks and the monthly spend are in D1 (KV fallback for dev).
-// Translations are owner-only (like generated audio): they're for the owner's own reading.
+// Translations are for the owner's personal use only: reading and translating them needs cloud voice access
+// (the OWNER_NS check in audio.js), and the prompt says so.
 
 import Anthropic from '@anthropic-ai/sdk';
 import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
 import { PRESET_CAST } from '../public/js/presets.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
-import { ownerId } from './audio.js';
+import { cloudAccess } from './audio.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -54,6 +55,8 @@ export function settings(env = {}) {
 const SPEAKERS = Object.keys(PRESET_CAST.cast).filter(n => !/unnamed|group of/i.test(n)).join(', ');
 
 export const RULES = `You translate chapters of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki from the original web version into English. The translation is read in a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. It fills a gap in the Witch Cult Translations (WCT) fan translation, so it should read as if WCT had translated it: follow the WCT style guide at the end of this prompt. Its glossary and character index are authoritative for names, terms, titles, honorifics and how each character speaks.
+
+These translations are made solely for the personal use of the reader app's owner, for their own reading and listening. The app is private: translated chapters are available only on the owner's own devices, behind the same lock as the app's generated audio, and are never published, shared or sold.
 
 Translate faithfully and completely. Keep every detail, image, joke, repetition and shift in tone; don't summarize, soften, censor or add anything. Re:Zero is often violent and grim: render it as written. Write natural, polished English prose, not literal machine translation, and keep Tappei's style: long winding narration broken by short punchy lines, ―― for interruptions and asides, … for trailing off, rhetorical repetition, and narration that slips into the point-of-view character's thoughts.
 
@@ -432,17 +435,15 @@ async function source(env, entry, fetchText) {
 
 // ---------- routes ----------
 
+// Translations are locked behind cloud voice access: the same owner check as generated audio.
+const LOCKED = {
+  locked: 'Machine-translated chapters are locked behind cloud voice access, which isn’t set up yet (OWNER_NS; see Voices → Cloud voices → owner id).',
+  nosync: 'Machine-translated chapters need cloud voice access: turn on sync with the owner’s sync code (Settings → Sync between devices).',
+  forbidden: 'Machine-translated chapters need cloud voice access, and this sync code doesn’t have it.',
+};
 async function owner(request, env) {
-  const owners = (env.OWNER_NS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-  const code = request.headers.get('x-sync-code');
-  const id = code ? await ownerId(code) : null;
-  if (!owners.length) {
-    if (env.ALLOW_OPEN_MTL === '1' || env.ALLOW_OPEN_AUDIO === '1') return { ok: true, id: id ?? 'open' };
-    return { ok: false, res: json({ error: 'Machine translation is locked. Set OWNER_NS (see Voices → Cloud voices → owner id).', code: 'locked' }, 403) };
-  }
-  if (!id) return { ok: false, res: json({ error: 'Machine-translated chapters need sync turned on (Settings → Sync between devices).', code: 'nosync' }, 403) };
-  if (!owners.includes(id)) return { ok: false, res: json({ error: 'This sync code is not allowed to use machine translation.', code: 'forbidden' }, 403) };
-  return { ok: true, id };
+  const a = await cloudAccess(request, env);
+  return a.ok ? a : { ok: false, res: json({ error: LOCKED[a.why], code: a.why }, 403) };
 }
 
 // GET /api/chapter/<mtl id>: the finished chapter, or its progress (202) while it isn't done.
