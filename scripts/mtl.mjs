@@ -14,7 +14,8 @@
 //   eval <arc> <chapter> [--variant doc|lines|doc-q|doc-qi | --opts '{json}'] [--parts N] [--labels]
 //                                     DeepL translation (and Claude's speaker labels with --labels), compared
 //                                     with the English: chrF, coverage, names, speaker-label agreement
-//   eval-set [same flags]             the same over the evaluation set (Arc 3, 4, 7, 8, 9, 10), with totals
+//   eval-set [same flags] [--chapters 4:10,6:40]
+//                                     the same over the evaluation set (Arc 3, 4, 7, 8, 9, 10) or the chapters given
 //
 // Locally with the Claude engine (calls Claude from this process; needs ANTHROPIC_API_KEY, or --mock):
 //   eval <arc> <chapter> --claude [--parts N] [--mock] [--out dir]
@@ -297,11 +298,13 @@ if (cmd === 'status') {
   }
 
 } else if (cmd === 'eval-set' || (cmd === 'eval' && !args.includes('--claude'))) {
-  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), speakers = has(args, '--speakers'), labelEffort = flag(args, '--label-effort');
+  const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), speakers = has(args, '--speakers'), labelEffort = flag(args, '--label-effort'), chapters = flag(args, '--chapters');
   const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, speakers, labelEffort };
   if (cmd === 'eval') { const arc = +args[0], num = +args[1]; if (!arc || !num) fail('usage: eval <arc> <chapter> [flags]'); await serverEval(arc, num, o); process.exit(0); }
   const rows = [];
-  for (const [arc, num] of EVAL_SET) {
+  // --chapters 4:10,6:40 runs those instead of the evaluation set (e.g. chapters kept out of the tuning).
+  const set = chapters ? chapters.split(',').map(x => x.split(':').map(Number)) : EVAL_SET;
+  for (const [arc, num] of set) {
     try { rows.push(await serverEval(arc, num, { ...o, quiet: true })); }
     catch (e) { console.log(`Arc ${arc} ch. ${num}: ${e.message}`); continue; }
     const r = rows.at(-1);

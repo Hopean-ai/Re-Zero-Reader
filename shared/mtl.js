@@ -60,6 +60,9 @@ export function settings(env = {}) {
     model: engine === 'deepl' ? 'deepl' : env.MTL_MODEL || DEFAULT_MODEL,
     labels: engine === 'deepl' && env.MTL_PROVIDER !== 'mock' && hasAnthropic(env) && env.MTL_LABELS !== 'off',
     labelModel: env.MTL_LABEL_MODEL || DEFAULT_MODEL,
+    // Claude's reading of a chapter for DeepL: high effort agreed with WCT's speaker labels more often
+    // (88% vs 85% on the evaluation set) for about $0.08 a chapter.
+    labelEffort: env.MTL_LABEL_EFFORT || 'high',
     effort: env.MTL_EFFORT || 'medium',
     partChars: Math.max(1500, Math.min(12000, +(env.MTL_PART_CHARS ?? 4500))),
     capUsd: +(env.MTL_MONTHLY_USD ?? DEFAULT_CAP_USD),
@@ -328,7 +331,7 @@ export async function labelChapter({ client, cfg, arc, src, known = [] }) {
   if (!want.length) return { status: 'done', labels: {}, usage: ZERO(), model: null };
   const task = 'label the speakers in this chapter';
   let r;
-  try { r = await callModel(client, { model: cfg.labelModel, effort: cfg.effort }, labelPrompt({ arc, src, want, known }), { system: LABEL_SYSTEM, task }); }
+  try { r = await callModel(client, { model: cfg.labelModel, effort: cfg.labelEffort ?? cfg.effort }, labelPrompt({ arc, src, want, known }), { system: LABEL_SYSTEM, task }); }
   catch (e) {
     if (e.declined) return { status: 'declined', labels: {}, usage: addUp(e.calls ?? []), model: cfg.labelModel, reason: e.message };
     throw e;
