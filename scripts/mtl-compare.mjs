@@ -32,12 +32,14 @@ export function align(A, B, { threshold = 0.18 } = {}) {
   const n = A.length, m = B.length;
   const score = Array.from({ length: n + 1 }, () => new Float64Array(m + 1));
   const back = Array.from({ length: n + 1 }, () => new Int8Array(m + 1));
+  // Speech pairs with speech and narration with narration (labels are not used, so speaker agreement isn't biased).
+  const kind = (i, j) => (A[i].type === B[j].type ? 0.08 : -0.08);
   // moves: 1 = (1,1), 2 = (1,2), 3 = (2,1), 4 = skip A, 5 = skip B
   for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) {
     if (!i && !j) continue;
     let best = -Infinity, mv = 0;
     const take = (v, k) => { if (v > best) { best = v; mv = k; } };
-    if (i && j) take(score[i - 1][j - 1] + dice(wa[i - 1], wb[j - 1]) - threshold, 1);
+    if (i && j) take(score[i - 1][j - 1] + dice(wa[i - 1], wb[j - 1]) - threshold + kind(i - 1, j - 1), 1);
     if (i && j > 1) take(score[i - 1][j - 2] + dice(wa[i - 1], join(wb, j - 2)) - threshold - 0.05, 2);
     if (i > 1 && j) take(score[i - 2][j - 1] + dice(join(wa, i - 2), wb[j - 1]) - threshold - 0.05, 3);
     if (i) take(score[i - 1][j], 4);
@@ -55,18 +57,25 @@ export function align(A, B, { threshold = 0.18 } = {}) {
     else { pairs.push({ a: [], b: [j - 1], sim: 0 }); j--; }
   }
   pairs.reverse();
-  // A paragraph left over on each side, next to each other, is almost always the same paragraph worded
-  // differently (too few shared words to match): pair them as a paraphrase when their lengths are alike.
-  for (let k = 0; k + 1 < pairs.length; k++) {
-    const x = pairs[k], y = pairs[k + 1];
-    const one = !x.a.length && x.b.length === 1 && y.a.length === 1 && !y.b.length ? { a: y.a, b: x.b }
-      : x.a.length === 1 && !x.b.length && !y.a.length && y.b.length === 1 ? { a: x.a, b: y.b } : null;
-    if (!one) continue;
-    const r = A[one.a[0]].text.length / Math.max(1, B[one.b[0]].text.length);
-    if (r < 0.5 || r > 2 || A[one.a[0]].type !== B[one.b[0]].type) continue;
-    pairs.splice(k, 2, { ...one, sim: dice(wa[one.a[0]], wb[one.b[0]]), paraphrase: true });
+  // Paragraphs left over on both sides within one stretch are almost always the same paragraphs worded
+  // differently (too few shared words to match): pair them in order as paraphrases when the kind matches
+  // and the lengths are alike.
+  const out = [];
+  for (let k = 0; k < pairs.length;) {
+    if (pairs[k].a.length && pairs[k].b.length) { out.push(pairs[k++]); continue; }
+    const run = [];
+    while (k < pairs.length && !(pairs[k].a.length && pairs[k].b.length)) run.push(pairs[k++]);
+    const as = run.flatMap(p => p.a), bs = run.flatMap(p => p.b);
+    let x = 0, y = 0;
+    while (x < as.length || y < bs.length) {
+      const i = as[x], j = bs[y];
+      const r = i != null && j != null ? A[i].text.length / Math.max(1, B[j].text.length) : 0;
+      if (i != null && j != null && A[i].type === B[j].type && r >= 0.4 && r <= 2.5) { out.push({ a: [i], b: [j], sim: dice(wa[i], wb[j]), paraphrase: true }); x++; y++; }
+      else if (j == null || (i != null && i - (as[0] ?? 0) <= j - (bs[0] ?? 0))) out.push({ a: [as[x++]], b: [], sim: 0 });
+      else out.push({ a: [], b: [bs[y++]], sim: 0 });
+    }
   }
-  return pairs;
+  return out;
 }
 
 // chrF (character n-gram F-score, β = 2) over whole texts, 0–100.
