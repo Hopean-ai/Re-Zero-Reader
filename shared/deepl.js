@@ -21,7 +21,7 @@ const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
 const PRO_USD_PER_CHAR = 25 / 1e6;
 
 // Bump when a change alters what deeplPart returns for the same input (the eval cache is keyed on it).
-export const ENGINE_VERSION = 'd2';
+export const ENGINE_VERSION = 'd3';
 // Custom instructions for the quality-optimized model (DeepL allows ten, 300 characters each). Honorifics
 // are left to the glossary: an instruction to keep them made DeepL add suffixes the Japanese doesn't have.
 export const DEEPL_INSTRUCTIONS = [
@@ -29,6 +29,9 @@ export const DEEPL_INSTRUCTIONS = [
   'Narration is third person and past tense, often slipping into the point-of-view character\'s thoughts; keep that.',
   'Translate every sentence completely; do not add, merge or leave out anything.',
 ];
+// The chapter title gets its own instruction: with the prose ones DeepL turned a two-character title into an
+// invented sentence.
+const TITLE_INSTRUCTION = 'This is the title of a chapter of a novel: translate it as a short title, not a sentence.';
 // How parts are sent, chosen by checking against WCT's translations (README, Phase 6): the part as one
 // document, DeepL's quality-optimized model, the instructions above (plus each chapter's pronouns, added by
 // mtl.js). `context`: source lines before the part sent as context. MTL_DEEPL_OPTIONS (JSON) overrides them.
@@ -214,13 +217,18 @@ export async function deeplPart({ d, src, plan, k }) {
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
     for (const m of (res.translations[0]?.text ?? '').matchAll(/<l i="(\d+)">([\s\S]*?)<\/l>/g)) got[m[1]] = unescXml(m[2].replace(/<sp>[\s\S]*?<\/sp>\s*/g, '')).trim();
   }
+  // A line far longer than its Japanese could hold (English runs about 2.7 times the Japanese, 5.4 at most in the
+  // evaluation) is DeepL elaborating: it's done again below without the custom instructions.
+  const padded = new Set(jobs.filter(j => got[j.n] && got[j.n].length > 5 * plain(j.line).length + 40).map(j => j.n));
+  for (const n of padded) delete got[n];
   // 'lines' mode, and any line the document came back without: one text per line, preceding lines as context.
   const rest = jobs.filter(j => !got[j.n]);
   for (let i = 0; i < rest.length; i += 25) {
     const group = rest.slice(i, i + 25);
     const first = group[0].n;
     const context = src.lines.slice(Math.max(0, first - 1 - o.context), first - 1).filter(l => !isSeparator(l)).map(plain).join('\n');
-    const body = { text: group.map(j => plain(j.speech ? speechOf(j.line) : j.line)), ...options(gid, o), ...(context ? { context } : {}) };
+    const plainer = group.some(j => padded.has(j.n)) ? { ...o, instructions: [] } : o;
+    const body = { text: group.map(j => plain(j.speech ? speechOf(j.line) : j.line)), ...options(gid, plainer), ...(context ? { context } : {}) };
     const res = await translate(body);
     calls++; chars += billed(res, body.text); used = res.translations[0]?.model_type_used ?? used;
     res.translations.forEach((t, x) => { got[group[x].n] = t.text.trim(); });
@@ -232,7 +240,7 @@ export async function deeplPart({ d, src, plan, k }) {
   let title = null;
   const sub = k === 0 ? src.title.match(/『(.*)』/)?.[1] : null;
   if (sub) {
-    const body = { text: [plain(sub)], ...options(gid, o) };
+    const body = { text: [plain(sub)], ...options(gid, { ...o, instructions: o.model ? [TITLE_INSTRUCTION] : [] }) };
     const res = await translate(body);
     calls++; chars += billed(res, body.text); title = polish(unquote(res.translations[0]?.text ?? '')) || null;
   }

@@ -647,3 +647,26 @@ test('WCT punctuation and wordless speech', () => {
   assert.equal(polish('Really！？ It said 『Mock』'), 'Really!? It said “Mock”');
   assert.deepEqual(['――――', '――っ', '――っ！', '……', '本当に'].map(wordless), ['――――', '――Hk.', '――Hk!', '…', null]);
 });
+
+test('DeepL: the title gets a title instruction; a line DeepL pads out is redone without the instructions', async () => {
+  const real = globalThis.fetch, log = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const body = JSON.parse(init.body ?? '{}'); log.push(body);
+    if (String(url).endsWith('/v2/glossaries')) return new Response(JSON.stringify({ glossary_id: 'g-1' }));
+    // With the prose instructions, the stub "elaborates" the one-word line; without them it doesn't.
+    const pad = t => (body.custom_instructions?.length && !/title/.test(body.custom_instructions[0]) && /短い/.test(t) ? 'It was short, and the morning light spilled across a hundred quiet rooftops as the bells began to ring.' : `EN(${t})`);
+    const translations = body.tag_handling === 'xml'
+      ? body.text.map(t => ({ text: t.replace(/<l i="(\d+)">([\s\S]*?)<\/l>/g, (_, n, x) => `<l i="${n}">${pad(x)}</l>`) }))
+      : body.text.map(t => ({ text: pad(t) }));
+    return new Response(JSON.stringify({ translations }));
+  };
+  try {
+    const kv = new Map(), d = { key: 'k:fx', base: 'https://api-free.deepl.com', kv: { get: async k => kv.get(k) ?? null, put: async (k, v) => kv.set(k, v) } };
+    const src = { title: '第三章５５　『前哨』', lines: ['今日は晴れだった。', '短い。'] };
+    const part = await deeplPart({ d, src, plan: { parts: [{ from: 0, to: 2 }] }, k: 0 });
+    assert.equal(part.lines[2], 'EN(短い。)');                                    // the padded line, done again plainly
+    assert.equal(log.at(-2).custom_instructions, undefined);
+    assert.match(log.at(-1).custom_instructions[0], /title of a chapter/);
+    assert.equal(part.title, 'EN(前哨)');
+  } finally { globalThis.fetch = real; }
+});
