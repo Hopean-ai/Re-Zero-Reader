@@ -46,9 +46,9 @@ async function cached(env, key, ttl, producer) {
   return { value, cache: 'miss' };
 }
 
-async function upstream(url, accept = 'text/html', ua = UA) {
+async function upstream(url, accept = 'text/html', ua = UA, signal) {
   if (!isAllowedUrl(url)) throw new Error(`host not allowed: ${new URL(url).hostname}`);
-  const r = await fetch(url, { headers: { 'user-agent': ua, accept }, redirect: 'follow' });
+  const r = await fetch(url, { headers: { 'user-agent': ua, accept }, redirect: 'follow', signal });
   if (!r.ok) throw new Error(`upstream ${r.status} for ${url}`);
   return r;
 }
@@ -68,6 +68,10 @@ async function fetchText(url, accept) {
     }
   }
 }
+// The reading list's syosetu episode list: one try with a short timeout, no retries. loadJpIndex falls back
+// to the last list it saved, and syosetu 403s the server, so fetchText's backoff held every TOC rebuild
+// (and the chapter or TOC request waiting on it) for ~25 s.
+const fetchOnce = async (url, accept) => (await upstream(url, accept, UA, AbortSignal.timeout(5000))).text();
 
 async function getToc(env) {
   return cached(env, tocKey(env), TOC_TTL, async () => {
@@ -86,7 +90,7 @@ async function getToc(env) {
     // covers it once a translator publishes the chapter (kept server-side; see /api/chapter).
     let replaced = {};
     try {
-      ({ chapters, replaced } = mergeMissing(chapters, await loadJpIndex(env, fetchText), await mtlTitles(env)));
+      ({ chapters, replaced } = mergeMissing(chapters, await loadJpIndex(env, fetchOnce), await mtlTitles(env)));
     } catch { cacheTtl = 600; }
     return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters, replaced, ...(cacheTtl ? { cacheTtl } : {}) };
   });
