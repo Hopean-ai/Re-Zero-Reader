@@ -248,6 +248,8 @@ Free-tier fit: 100k function requests/day, 1 GB KV storage. One reading session 
 ## Politeness / caching
 
 - TOC (Witch Cult + Pandemonium index) cached 6 h, chapters 7 days (KV) + 5 min edge cache; only allow-listed hosts are fetched.
+- Downloaded chapter pages are kept in R2 (`pages/`) apart from their parse, so a `PARSER_VERSION` bump re-parses them
+  without downloading every chapter again. A kept page counts as current for 7 days (and is used past that if its site is down).
 - Identifies itself with a custom User-Agent. For personal use; credit stays with the translators.
 
 ## Phase 5: cloud voices (generated audio)

@@ -2,7 +2,7 @@
 
 Personal PWA that reads the Witch Cult Translations Re:Zero web novel aloud. Vanilla JS (ES modules,
 no build step) in `public/`, Cloudflare Pages Functions in `functions/` + `shared/`, KV (chapter cache),
-D1 (`sync` table: synced settings), R2 (generated audio), Google Cloud TTS. See README.md for details.
+D1 (`sync` table: synced settings), R2 (generated audio; downloaded chapter pages, so a `PARSER_VERSION` bump re-parses without re-downloading), Google Cloud TTS. See README.md for details.
 
 - **Deploy**: pushing to `main` deploys to Cloudflare Pages (`.github/workflows/deploy.yml`). Changes go
   straight to `main`; no review step. Bump `APP_VERSION` in `public/js/app.js` (`YYYY-MM-DD.N`) with

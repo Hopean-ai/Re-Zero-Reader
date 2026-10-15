@@ -96,17 +96,20 @@ async function getToc(env) {
   });
 }
 
-// Witch Cult: use the WordPress REST API (clean content + modified date) with HTML fallback.
-async function fetchWct(entry) {
-  const slug = new URL(entry.url).pathname.replace(/\/+$/, '').split('/').pop();
-  try {
-    const api = `https://witchculttranslation.com/wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&_fields=id,title,content,modified,link`;
-    const arr = await (await upstream(api, 'application/json')).json();
-    if (Array.isArray(arr) && arr.length) {
-      return { html: arr[0].content.rendered, title: stripTags(arr[0].title.rendered), modified: arr[0].modified };
-    }
-  } catch { /* fall through to HTML */ }
-  return fetchHtml(entry);
+// What a chapter is parsed from, as downloaded. Witch Cult: the post from the WordPress REST API (clean content +
+// modified date), with the page as fallback. Other sites, and later parts of a multi-part post: the page.
+async function download(entry, url) {
+  if (entry.kind === 'wp-wct' && url === entry.url) {
+    const slug = new URL(url).pathname.replace(/\/+$/, '').split('/').pop();
+    try {
+      const api = `https://witchculttranslation.com/wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&_fields=id,title,content,modified,link`;
+      const arr = await (await upstream(api, 'application/json')).json();
+      if (Array.isArray(arr) && arr.length) {
+        return { post: { content: arr[0].content.rendered, title: arr[0].title.rendered, modified: arr[0].modified } };
+      }
+    } catch { /* fall through to HTML */ }
+  }
+  return { page: await (await upstream(url)).text() };
 }
 
 // Content container per site (first match wins). Comments/sidebars live outside these.
@@ -133,8 +136,9 @@ export function extractDiv(html, cls) {
   return html.slice(m.index + m[0].length);
 }
 
-async function fetchHtml(entry) {
-  const page = await (await upstream(entry.url)).text();
+// {html, title, modified} of a download: a WordPress post as is, a page's chapter text found by its site's container.
+function sourceContent(entry, { url, post, page }) {
+  if (post) return { html: post.content, title: stripTags(post.title), modified: post.modified };
   let content = null;
   // Google Sites has no content wrapper: the story starts at the page's <h2> title, after the site nav.
   if (entry.host === 'sites.google.com') { const at = page.indexOf('<h2'); content = at === -1 ? null : page.slice(at); }
@@ -142,7 +146,7 @@ async function fetchHtml(entry) {
     content = extractDiv(page, cls);
     if (content) break;
   }
-  if (!content) throw new Error(`could not find chapter text on ${entry.url}`);
+  if (!content) throw new Error(`could not find chapter text on ${url}`);
   // Strip share buttons / related-post widgets that some themes nest inside the content div.
   content = content.replace(/<div\b[^>]*class="[^"]*(sharedaddy|jp-relatedposts|wpcnt|wordads|sd-sharing)[\s\S]*$/i, '');
   const t = page.match(/<h1[^>]*class="[^"]*(?:entry|post)-title[^"]*"[^>]*>([\s\S]*?)<\/h1>/i) || page.match(/<title>([\s\S]*?)<\/title>/i);
@@ -177,8 +181,13 @@ function trimCuratedChapter(blocks) {
   return blocks;
 }
 
-async function buildChapter(entry, env, origin) {
-  let segments, title = entry.title, modified = null;
+// Downloaded pages are kept in R2 (blobs) apart from their parse, so a PARSER_VERSION bump re-parses them instead of
+// downloading every chapter again. A kept page is current for CHAPTER_TTL, like the parse it feeds; an older one is
+// downloaded again, or used anyway if the site can't be reached. Only pages that parse are kept.
+const pageKey = (id, part) => `pages/${id}${part ? `.p${part}` : ''}.json`;
+
+async function buildChapter(entry, env, origin, { fresh = false, waitUntil } = {}) {
+  let segments, title = entry.title, modified = null, fetchedAt = new Date().toISOString(), cacheTtl;
   if (entry.kind === 'pdf') {
     // Pre-converted once by scripts/convert-pdfs.mjs and served as static JSON.
     const path = `/data/pdf/${entry.id}.json`;
@@ -187,7 +196,22 @@ async function buildChapter(entry, env, origin) {
     const pre = await r.json();
     segments = pre.segments; title = pre.title ?? title;
   } else {
-    const got = entry.kind === 'wp-wct' ? await fetchWct(entry) : await fetchHtml(entry);
+    let store = null;
+    try { store = blobs(env); } catch { /* nowhere to keep pages: always download */ }
+    const used = [], downloaded = [];
+    const source = async (part, url) => {
+      const key = pageKey(entry.id, part);
+      const kept = store && !fresh ? await store.get(key).catch(() => null) : null;
+      const same = kept?.url === url;
+      let src = same && Date.now() - Date.parse(kept.fetchedAt) < CHAPTER_TTL * 1000 ? kept : null;
+      if (!src) {
+        try { src = { url, fetchedAt: new Date().toISOString(), ...(await download(entry, url)) }; downloaded.push([key, src]); }
+        catch (e) { if (!same) throw e; src = kept; }
+      }
+      used.push(src);
+      return src;
+    };
+    const got = sourceContent(entry, await source(0, entry.url));
     // WCT post titles are clean ("Arc 10, Chapter 1 – “Friends”"); other sites often aren't, so keep the TOC title.
     if (entry.kind === 'wp-wct' && got.title) title = got.title;
     modified = got.modified;
@@ -200,18 +224,27 @@ async function buildChapter(entry, env, origin) {
       const nm = last?.type === 'narration' && last.text.match(/^next part[^:]*:\s*(https?:\/\/\S+)/i);
       if (!nm) break;
       segments.pop();
-      const more = await fetchHtml({ ...entry, url: nm[1] });
+      const more = sourceContent(entry, await source(part + 1, nm[1]));
       segments.push({ type: 'break', text: '' }, ...blocksToSegments(trimBoilerplate(htmlToBlocks(more.html))));
     }
     segments = segments.map((x, i) => ({ ...x, i }));
+    // The parse lasts as long as its oldest page stays current (an hour when that page is past it).
+    fetchedAt = used[0].fetchedAt;
+    const oldest = Math.min(...used.map(s => Date.parse(s.fetchedAt)));
+    cacheTtl = Math.max(3600, Math.round(CHAPTER_TTL - (Date.now() - oldest) / 1000));
+    if (store && downloaded.length) {
+      const save = Promise.all(downloaded.map(([k, v]) => store.put(k, v))).catch(() => {});
+      if (waitUntil) waitUntil(save); else await save;
+    }
   }
   return {
     id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle: entry.title,
     sourceUrl: entry.url, host: entry.host, kind: entry.kind,
-    sourceModified: modified, fetchedAt: new Date().toISOString(),
+    sourceModified: modified, fetchedAt,
     contentHash: await contentHash(segments),
     stats: summarize(segments),
     segments,
+    ...(cacheTtl ? { cacheTtl } : {}),
   };
 }
 
@@ -285,7 +318,7 @@ async function handleSync(request, env) {
   return json({ fields: await store.read(ns), serverTime: Date.now() }, 200, { 'cache-control': 'no-store' });
 }
 
-async function loadChapter(id, env, origin, fresh = false) {
+async function loadChapter(id, env, origin, { fresh = false, waitUntil } = {}) {
   const { value: toc } = await getToc(env);
   const idx = toc.chapters.findIndex(c => c.id === id);
   if (idx === -1) throw Object.assign(new Error(`unknown chapter id: ${id}`), { status: 404 });
@@ -297,11 +330,12 @@ async function loadChapter(id, env, origin, fresh = false) {
   const v = env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION;
   const key = `ch:v${v}:${id}`;
   if (fresh && env.CACHE?.delete) await env.CACHE.delete(key);
-  const { value, cache } = await cached(env, key, CHAPTER_TTL, () => buildChapter(toc.chapters[idx], env, origin));
+  const { value, cache } = await cached(env, key, CHAPTER_TTL, () => buildChapter(toc.chapters[idx], env, origin, { fresh, waitUntil }));
   return { value, cache, toc, idx };
 }
 
-export async function handleApi(request, env = {}) {
+// `waitUntil` (Pages) lets work finish after the response, such as keeping a downloaded page.
+export async function handleApi(request, env = {}, { waitUntil } = {}) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
   if (request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT, POST', 'access-control-allow-headers': 'content-type, x-sync-code' } });
@@ -333,13 +367,13 @@ export async function handleApi(request, env = {}) {
     }
 
     if (path.startsWith('/api/audio/')) {
-      return await handleAudio(request, env, url, { cached, loadChapter: async id => (await loadChapter(id, env, url.origin)).value });
+      return await handleAudio(request, env, url, { cached, loadChapter: async id => (await loadChapter(id, env, url.origin, { waitUntil })).value });
     }
 
     if (path.startsWith('/api/mtl/')) {
       return await handleMtl(request, env, url, {
         getToc: () => getToc(env),
-        loadChapter: async id => (await loadChapter(id, env, url.origin)).value,
+        loadChapter: async id => (await loadChapter(id, env, url.origin, { waitUntil })).value,
         fetchText,
         onDone: async () => { await env.CACHE?.delete?.(tocKey(env)); }, // the TOC picks up the English title
       });
@@ -355,7 +389,7 @@ export async function handleApi(request, env = {}) {
       if (toc.chapters[at]?.kind === 'mtl') {
         return await mtlChapter(request, env, toc.chapters[at], { prevId: toc.chapters[at - 1]?.id ?? null, nextId: toc.chapters[at + 1]?.id ?? null });
       }
-      const { value, cache, toc: t2, idx } = await loadChapter(id, env, url.origin, url.searchParams.get('refresh') === '1');
+      const { value, cache, toc: t2, idx } = await loadChapter(id, env, url.origin, { fresh: url.searchParams.get('refresh') === '1', waitUntil });
       return json({
         ...value,
         prevId: t2.chapters[idx - 1]?.id ?? null,
