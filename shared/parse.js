@@ -97,8 +97,9 @@ export function trimBoilerplate(blocks) {
 // ---------- dialogue classification ----------
 
 const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"' };
-// "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”"
-const LABELED = /^([^:：\[\]「」『』“”"\n]{1,40}?)\s*[:：]\s*([\[「『“"])([\s\S]*)$/;
+// "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”". WCT quotes the label for someone speaking under another's
+// name or in another's body ("“Anastasia”: [text]"); the quotes stay in the speaker name, which keeps them apart.
+const LABELED = /^(“[^:：\[\]「」『』“”"\n]{1,40}”|"[^:：\[\]「」『』“”"\n]{1,40}"|[^:：\[\]「」『』“”"\n]{1,40}?)\s*[:：]\s*([\[「『“"])([\s\S]*)$/;
 // Label with the colon missing or typed as "." / ";": "??? [text]", "Subaru “text”", "Emilia「text」".
 // Only name-like labels ("???" or up to three capitalized words) followed by a single complete
 // quote, so narration such as "Subaru grinned. “…”" or "The “Hag” was …" stays narration.

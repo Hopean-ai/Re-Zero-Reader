@@ -26,6 +26,7 @@ const homeScreenApp = () => navigator.standalone === true || matchMedia('(displa
 
 // ---------- automatic cloud casting (the updated voice plan) ----------
 const genderOf = name => {
+  name = name.replace(/^“(.+)”$|^"(.+)"$/, '$1$2'); // a quoted name (“Anastasia”: someone else under her name) takes her gender
   const key = Object.keys(CHARACTERS).find(k => name === k || name.startsWith(k + ' ') || name.endsWith(' ' + k));
   return key ? CHARACTERS[key] : '?';
 };
