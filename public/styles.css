@@ -169,8 +169,9 @@ body.buffering .play { animation: pulse 1.2s ease-in-out infinite; }
 .cw-state { display: inline-block; font-size: 13px; padding: .2rem .6rem; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
 .cw-state.on { color: var(--text); border-color: var(--accent); }
 .linkish { color: var(--accent); font-size: 13px; padding: .2rem 0; text-decoration: underline; text-underline-offset: 2px; }
-.cw-lines { margin: 1rem 0; display: grid; gap: .55rem; }
-.cw-line { margin: 0; padding: .55rem .8rem .6rem; background: var(--panel); border-radius: 10px; border-left: 3px solid var(--c, var(--muted)); font-family: var(--font-body); font-size: 16px; line-height: 1.5; }
+/* minmax(0, …): a grid column otherwise grows to its widest one-line caption and pushes the lines off screen */
+.cw-lines { margin: 1rem 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; }
+.cw-line { min-width: 0; margin: 0; padding: .55rem .8rem .6rem; background: var(--panel); border-radius: 10px; border-left: 3px solid var(--c, var(--muted)); font-family: var(--font-body); font-size: 16px; line-height: 1.5; }
 .cw-line figcaption { font-family: var(--font-ui); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-bottom: .2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cw-line .ctx { color: var(--muted); font-style: italic; font-size: 14px; margin: 0 0 .25rem; }
 .cw-line .say { margin: 0; }
