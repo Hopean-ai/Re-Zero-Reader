@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Speaker casting · Re:Zero Reader</title>
+<meta name="theme-color" content="#121418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg?v=2" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png?v=2">
+<link rel="stylesheet" href="styles.css">
+<script src="config.js"></script>
+<script>
+// The reader's theme (kept with its settings on this device), set before the page paints.
+try { const t = JSON.parse(localStorage.getItem('rzr:settings') || '{}').theme; if (t) document.documentElement.dataset.theme = t; } catch {}
+</script>
+</head>
+<body class="casting">
+<header class="top">
+  <a class="icon" href="./" aria-label="Back to the reader" title="Back to the reader">
+    <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+  </a>
+  <div class="where">
+    <div class="arc">Speaker casting</div>
+    <div class="ttl" id="cwSub">Loading…</div>
+  </div>
+  <button class="icon" id="cwHome" aria-label="Start screen" title="Start screen" hidden>
+    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+  </button>
+</header>
+<div class="cw-prog" id="cwProg" hidden>
+  <div class="meter-bar" role="progressbar" aria-label="Speakers assigned" aria-valuemin="0" id="cwBar"><i></i></div>
+  <div class="cw-count"><span id="cwCount"></span><span id="cwSave"></span></div>
+</div>
+<main id="cwScroll" class="scroller">
+  <div class="cw-main" id="cwMain"><p class="note">Loading…</p></div>
+</main>
+<footer class="cw-actions" id="cwActions" hidden>
+  <button class="btn" id="cwBack" aria-label="Previous speaker">‹ Back</button>
+  <button class="btn" id="cwSkip">Skip</button>
+  <button class="btn primary" id="cwNext">Save &amp; next</button>
+</footer>
+<div id="toast" class="toast" role="status"></div>
+<script type="module" src="js/casting.js"></script>
+</body>
+</html>

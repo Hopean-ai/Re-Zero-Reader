@@ -8,10 +8,15 @@ D1 (`sync` table: synced settings), R2 (generated audio; downloaded chapter page
   straight to `main`; no review step. Bump `APP_VERSION` in `public/js/app.js` (`YYYY-MM-DD.N`) with
   user-visible changes.
 - **Synced settings**: one D1 row per (hash of sync code, field). Fields: `progress`, `rules`, `prefs`,
-  `cloud` (cloud voice cast `{roles, cast}`; cast entries `{voice, pitch (semitones), rate, aliases?, auto?}`).
+  `cloud` (cloud voice cast `{roles, cast}`; cast entries `{voice, pitch (semitones), rate, aliases?, auto?, traits?}`),
+  `casting` (the speaker casting page's pass: mode, order, skipped/re-examined labels, blank-slate backup).
   Last write wins by `updatedAt`. Read/write them with `scripts/reader-api.mjs` (uses `REZERO_SYNC_CODE`),
   never by hand-hashing the code. Never print or commit a sync code.
 - **Preset cast**: `PRESET_CAST` in `public/js/presets.js`, applied by Voices → Cloud voices → Apply preset cast.
+- **Speaker casting** (`public/casting.html`, README "Speaker casting"): every speaker label one at a time → alias or
+  a traits-based voice profile (`pickVoice` in `public/js/casting-core.js`). Its data (label counts + a few lines each)
+  is pre-gathered by `node scripts/speakers.mjs` into R2 `speakers/`, served owner-only by `shared/speakers.js`;
+  rerun it after new chapters. Tests: `node --test scripts/casting-test.mjs`.
 - **Machine translation** (README Phase 6): chapters missing in English are translated from the Japanese web novel
   (syosetu n2267be) by Claude Sonnet 5.5: `shared/syosetu.js` (gaps), `shared/mtl.js` (translation),
   `shared/mtl-guide.js` (WCT style guide, regenerate with `node scripts/mtl-guide.mjs`). Engine: DeepL

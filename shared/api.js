@@ -3,6 +3,7 @@
 //   GET /api/toc                 ordered reading list
 //   GET /api/chapter/:id         parsed chapter (segments with speakers) + prev/next
 //   GET /api/health              sanity check
+//   /api/speakers/…              speaker casting data (shared/speakers.js)
 //
 // env (all optional):
 //   CACHE      KV-like store with get(key) / put(key, value, {expirationTtl})
@@ -23,6 +24,7 @@ const CHAPTER_TTL = 7 * 24 * 3600; // 7 days (chapters are occasionally revised)
 const DEFAULT_PARSER_VERSION = '4';
 
 import { handleAudio } from './audio.js';
+import { handleSpeakers } from './speakers.js';
 
 const json = (data, status = 200, extra = {}) => new Response(JSON.stringify(data), {
   status,
@@ -250,8 +252,9 @@ async function buildChapter(entry, env, origin, { fresh = false, waitUntil } = {
 
 // ---------- cross-device sync (Phase 4) ----------
 // A personal sync code (shared between your devices) is hashed into a namespace; the code itself
-// is never stored. Each field (progress, rules, prefs) is last-write-wins on its updatedAt.
-const SYNC_FIELDS = ['progress', 'rules', 'prefs', 'cloud'];
+// is never stored. Each field (progress, rules, prefs, cloud, casting) is last-write-wins on its updatedAt.
+// `casting` is the speaker casting page's progress (public/js/casting.js): order, skipped and re-examined names.
+const SYNC_FIELDS = ['progress', 'rules', 'prefs', 'cloud', 'casting'];
 const MAX_FIELD = 128 * 1024;
 
 async function syncNamespace(code) {
@@ -369,6 +372,8 @@ export async function handleApi(request, env = {}, { waitUntil } = {}) {
     if (path.startsWith('/api/audio/')) {
       return await handleAudio(request, env, url, { cached, loadChapter: async id => (await loadChapter(id, env, url.origin, { waitUntil })).value });
     }
+
+    if (path.startsWith('/api/speakers/')) return await handleSpeakers(request, env, url);
 
     if (path.startsWith('/api/mtl/')) {
       return await handleMtl(request, env, url, {

@@ -8,6 +8,8 @@
     "convert-pdfs": "node scripts/convert-pdfs.mjs",
     "deploy": "npx wrangler pages deploy public",
     "test:mtl": "node --test scripts/mtl-test.mjs",
+    "test:casting": "node --test scripts/casting-test.mjs",
+    "speakers": "node scripts/speakers.mjs",
     "mtl": "node scripts/mtl.mjs"
   },
   "devDependencies": {

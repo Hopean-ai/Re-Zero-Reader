@@ -42,9 +42,14 @@ const AUDIO = {
   async head(k) { try { await fs.stat(rpath(k)); return { key: k }; } catch { return null; } },
   async list({ prefix }) {
     const dir = path.dirname(rpath(prefix + 'x'));
-    try { const names = await fs.readdir(dir); const base = prefix.slice(0, prefix.lastIndexOf('/') + 1); return { objects: names.map(n => ({ key: base + n })).filter(o => o.key.startsWith(prefix)) }; }
-    catch { return { objects: [] }; }
+    try {
+      const names = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+      const base = prefix.slice(0, prefix.lastIndexOf('/') + 1);
+      const objects = names.filter(d => d.isFile()).map(d => ({ key: base + path.relative(dir, path.join(d.parentPath ?? d.path, d.name)).split(path.sep).join('/') }));
+      return { objects: objects.filter(o => o.key.startsWith(prefix)), truncated: false };
+    } catch { return { objects: [], truncated: false }; }
   },
+  async delete(keys) { for (const k of [keys].flat()) await fs.rm(rpath(k), { force: true }); },
 };
 const ENV = { CACHE, ASSETS, AUDIO, ...Object.fromEntries(['TTS_PROVIDER', 'GOOGLE_TTS_KEY', 'OWNER_NS', 'ALLOW_OPEN_AUDIO', 'FREE_CAPS', 'CAP_MARGIN', 'BATCH_SIZE',
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'MTL_PROVIDER', 'MTL_MODEL', 'MTL_EFFORT', 'MTL_PART_CHARS', 'MTL_MONTHLY_USD', 'MTL_ENGINE', 'DEEPL_API_KEY', 'DEEPL_BASE_URL', 'MTL_LABELS', 'MTL_LABEL_MODEL', 'MTL_LABEL_EFFORT', 'MTL_DEEPL_OPTIONS'].filter(k => process.env[k] != null).map(k => [k, process.env[k]])) };
