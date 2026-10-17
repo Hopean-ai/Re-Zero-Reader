@@ -1,0 +1,73 @@
+// Offline tests for speaker labels in the chapter parser (shared/parse.js): node --test scripts/parse-test.mjs
+// The lines are made up; they only copy the shapes found in the translations.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyBlock, blocksToSegments, reclassify, cleanLabel } from '../shared/parse.js';
+
+const said = (line, speaker, text) => assert.deepEqual(classifyBlock(line), { type: 'dialogue', speaker, text }, line);
+const narration = line => assert.equal(classifyBlock(line).type, 'narration', line);
+const parse = lines => blocksToSegments(lines.map(text => ({ tag: 'p', text })));
+
+test('the usual forms still work', () => {
+  said('Kiri: [Over here.]', 'Kiri', 'Over here.');
+  said('Kiri: 「Over here.」', 'Kiri', 'Over here.');
+  said('“Kiri”: [Not really me.]', '“Kiri”', 'Not really me.');
+  said('Man with an Eyepatch: [Move.]', 'Man with an Eyepatch', 'Move.');
+  said('Kiri and the others: [Yes!]', 'Kiri and the others', 'Yes!');
+  said('Kiri, Lio & Tess: [Now!]', 'Kiri, Lio & Tess', 'Now!');
+  narration('Note: [1] is a pun.');
+});
+
+test('speech in other wrappings after a name', () => {
+  said('Lio: <Can you hear me?>', 'Lio', 'Can you hear me?');
+  said('???: <—Wait.>', '???', '—Wait.');
+  said('Lio: <A line that runs on', 'Lio', 'A line that runs on');
+  said('Tess: ”――――”', 'Tess', '――――');
+  said('Tess: ‘Fine, then.’', 'Tess', 'Fine, then.');
+  said("Tess: 'Fine, then.”", 'Tess', 'Fine, then.');
+  narration('The sign read: <Closed>');            // not a name
+  narration('Source: <somewhere>');
+});
+
+test('labels are cleaned', () => {
+  said('Kiri​: [Hm.]', 'Kiri', 'Hm.');
+  said('*The Girl*: [Hm.]', 'The Girl', 'Hm.');
+  said('“Kiri“: [Hm.]', '“Kiri”', 'Hm.');
+  assert.equal(cleanLabel('*Girl in grey*'), 'Girl in grey');
+});
+
+test('a sentence before a colon is not a speaker', () => {
+  narration('Kiri nodded towards Lio, saying: [Fine.]');
+  narration('…Kiri had said: [Fine.]');
+  narration('—Known as: “the Pale One”');
+  narration('It was the end of the long quiet day: [Fine.]');
+});
+
+test('a known speaker whose opening bracket was lost', () => {
+  const s = parse(['Lio: [First.]', 'Lio: and then the rest.”', 'Source: a book, page 12', 'Nobody: something here.']);
+  assert.deepEqual(s.map(x => [x.type, x.speaker ?? null, x.text]), [
+    ['dialogue', 'Lio', 'First.'], ['dialogue', 'Lio', 'and then the rest.'],
+    ['narration', null, 'Source: a book, page 12'], ['narration', null, 'Nobody: something here.'],
+  ]);
+});
+
+test('a label alone on its line takes the speech on the next', () => {
+  const s = parse(['Some narration.', 'Lio:', '[Over here.]', 'At that time:', '[Someone shouted.]']);
+  assert.deepEqual(s.map(x => [x.i, x.type, x.speaker ?? null]), [[0, 'narration', null], [1, 'dialogue', 'Lio'], [2, 'narration', null], [3, 'dialogue', null]]);
+});
+
+test('reclassify brings stored segments up to date and renumbers them', () => {
+  const stored = [
+    { i: 0, type: 'narration', text: 'Lio: <Hello.>' },
+    { i: 1, type: 'dialogue', speaker: 'Lio​', text: 'Again.' },
+    { i: 2, type: 'narration', text: 'Tess:' },
+    { i: 3, type: 'dialogue', speaker: null, text: 'Me too.' },
+    { i: 4, type: 'break', text: '' },
+  ];
+  assert.deepEqual(reclassify(stored), [
+    { i: 0, type: 'dialogue', speaker: 'Lio', text: 'Hello.' },
+    { i: 1, type: 'dialogue', speaker: 'Lio', text: 'Again.' },
+    { i: 2, type: 'dialogue', speaker: 'Tess', text: 'Me too.' },
+    { i: 3, type: 'break', text: '' },
+  ]);
+});

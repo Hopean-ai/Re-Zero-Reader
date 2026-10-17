@@ -11,7 +11,7 @@
 //   PARSER_VERSION  bump to invalidate cached parses after parser changes
 
 import {
-  isAllowedUrl, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, summarize, contentHash, stripTags,
+  isAllowedUrl, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, reclassify, summarize, contentHash, stripTags,
 } from './parse.js';
 import { EXTRA_CHAPTERS } from './extra-chapters.js';
 import { mergeMissing } from './syosetu.js';
@@ -188,7 +188,8 @@ function trimCuratedChapter(blocks) {
 // downloaded again, or used anyway if the site can't be reached. Only pages that parse are kept.
 const pageKey = (id, part) => `pages/${id}${part ? `.p${part}` : ''}.json`;
 
-async function buildChapter(entry, env, origin, { fresh = false, waitUntil } = {}) {
+// Exported for scripts/parse-check.mjs, which re-parses every chapter offline to see what a parser change changes.
+export async function buildChapter(entry, env, origin, { fresh = false, waitUntil } = {}) {
   let segments, title = entry.title, modified = null, fetchedAt = new Date().toISOString(), cacheTtl;
   if (entry.kind === 'pdf') {
     // Pre-converted once by scripts/convert-pdfs.mjs and served as static JSON.
@@ -196,7 +197,8 @@ async function buildChapter(entry, env, origin, { fresh = false, waitUntil } = {
     const r = env.ASSETS ? await env.ASSETS.fetch(new Request(origin + path)) : await fetch(origin + path);
     if (!r.ok) throw Object.assign(new Error(`PDF chapter not converted yet: ${entry.id}`), { status: 501 });
     const pre = await r.json();
-    segments = pre.segments; title = pre.title ?? title;
+    // Classified when converted; brought up to the current parser's rules here (Arc 4's "Name: <text>" lines).
+    segments = reclassify(pre.segments); title = pre.title ?? title;
   } else {
     let store = null;
     try { store = blobs(env); } catch { /* nowhere to keep pages: always download */ }

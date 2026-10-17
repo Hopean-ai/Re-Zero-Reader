@@ -99,13 +99,39 @@ export function trimBoilerplate(blocks) {
 const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"' };
 // "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”". WCT quotes the label for someone speaking under another's
 // name or in another's body ("“Anastasia”: [text]"); the quotes stay in the speaker name, which keeps them apart.
-const LABELED = /^(“[^:：\[\]「」『』“”"\n]{1,40}”|"[^:：\[\]「」『』“”"\n]{1,40}"|[^:：\[\]「」『』“”"\n]{1,40}?)\s*[:：]\s*([\[「『“"])([\s\S]*)$/;
+// A few labels close with the opening quote ("“Subaru“"); cleanLabel straightens those.
+const LABELED = /^(“[^:：\[\]「」『』“”"\n]{1,40}[”“]|"[^:：\[\]「」『』“”"\n]{1,40}"|[^:：\[\]「」『』“”"\n]{1,40}?)\s*[:：]\s*([\[「『“"])([\s\S]*)$/;
 // Label with the colon missing or typed as "." / ";": "??? [text]", "Subaru “text”", "Emilia「text」".
 // Only name-like labels ("???" or up to three capitalized words) followed by a single complete
 // quote, so narration such as "Subaru grinned. “…”" or "The “Hag” was …" stays narration.
 // 『』 is left out: it marks titles and displayed text ("Time Limit『Condition: Unlimited』").
 const LABELED_LOOSE = /^(\?+|\p{Lu}[\p{L}'’-]*(?: \p{Lu}[\p{L}'’-]*){0,2})\s*[.;；]?\s*([\[「“"])([^\[\]「」“”"]+)([\]」”"])$/u;
 const NOT_A_NAME = /^(a|an|and|but|he|i|it|now|or|she|so|that|the|then|there|they|this|we|yet|you)$/i;
+// Speech in other wrappings, only after a name-like label: "Puck: <text>" (Arc 4's telepathy), "Man: ”text”",
+// "Crusch: ‘text’", "Rem: 'text'".
+const NAME = String.raw`\?+|\p{Lu}[\p{L}'’-]*(?: \p{Lu}[\p{L}'’-]*){0,2}`;
+const LABELED_OTHER = new RegExp(String.raw`^(${NAME})\s*[:：]\s*([<＜”‘'])([\s\S]*)$`, 'u');
+// A name-like label and whatever follows its colon: a known speaker whose opening bracket was lost, or a label
+// alone on its line (relabel). Words translators put before a colon that aren't speakers are left out.
+const BARE_LABEL = new RegExp(String.raw`^(${NAME})\s*[:：]\s*([\s\S]*)$`, 'u');
+const NOT_A_SPEAKER = /^(note|notes|tl|t\/n|source|sources|translator|translators|editor|editors|proofreader|chapter|arc|part|prologue|epilogue|https?)$/i;
+const PARTICLES = /^(a|an|and|of|the|in|with|from|to|at|on|de|van|von|el|la|le|du|di|da)$/;
+
+// A label is a speaker's name, a description ("Man with an Eyepatch") or several names ("Beatrice, Emilia &
+// Petra"), not a sentence that happens to precede a colon ("…X had said", "X nodded at Y, saying").
+function looksLikeName(label) {
+  if (/^[^\p{L}\p{N}?“"‘]/u.test(label)) return false;
+  if (label.includes(',') && !/\s(&|and)\s/.test(label)) return false;
+  const words = label.split(/\s+/);
+  return !(words.length >= 4 && words.filter(w => /^\p{Ll}/u.test(w) && !PARTICLES.test(w)).length >= 2);
+}
+// Invisible characters ("Subaru" + zero-width space), emphasis asterisks ("*The Boy*") and a quoted label closed
+// with the opening quote ("“Subaru“") would otherwise make separate speakers of the same name.
+export function cleanLabel(label) {
+  return label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').replace(/^\*+\s*([^*]+?)\s*\*+$/, '$1').replace(/^“(.+)“$/, '“$1”').trim();
+}
+// Speech whose opening mark was lost: drop the closing one too (and *emphasis* around the whole line).
+const unwrapBare = t => { t = t.trim(); return /^\*[^*]+\*$/.test(t) ? t.slice(1, -1).trim() : t.replace(/[”"\]」>＞]$/, '').trim(); };
 
 function unwrap(opener, body) {
   const closer = CLOSERS[opener];
@@ -124,12 +150,17 @@ export function classifyBlock(text) {
   if (/^\s*\d{1,3}\s*$/.test(text)) return { type: 'break', text: '' };
   const t = cleanText(text);
   const m = t.match(LABELED);
-  if (m && /\S/.test(m[1]) && !/^(https?|tl ?note|note)$/i.test(m[1].trim())) {
-    return { type: 'dialogue', speaker: m[1].trim(), text: unwrap(m[2], m[3]) };
+  const label = m && cleanLabel(m[1]);
+  if (label && !/^(https?|tl ?note|note)$/i.test(label) && looksLikeName(label)) {
+    return { type: 'dialogue', speaker: label, text: unwrap(m[2], m[3]) };
+  }
+  const o = t.match(LABELED_OTHER);
+  if (o && !NOT_A_NAME.test(o[1]) && !NOT_A_SPEAKER.test(o[1])) {
+    return { type: 'dialogue', speaker: o[1], text: o[3].trim().replace(/[>＞”’'"]$/, '').trim() };
   }
   const l = t.match(LABELED_LOOSE);
   if (l && CLOSERS[l[2]] === l[4] && !NOT_A_NAME.test(l[1])) {
-    return { type: 'dialogue', speaker: l[1], text: l[3].trim() };
+    return { type: 'dialogue', speaker: cleanLabel(l[1]), text: l[3].trim() };
   }
   // Unlabeled speech that is the whole paragraph: [—!]  /  “...”  /  「...」
   const first = t[0];
@@ -163,7 +194,34 @@ export function blocksToSegments(blocks, { title } = {}) {
   }
   const nav = /^(next|previous|prev)\s+(chapter|part)\b|^(table of contents?|toc)$/i;
   while (segs.length && (segs.at(-1).type === 'break' || (segs.at(-1).type === 'narration' && nav.test(segs.at(-1).text) && !/next part/i.test(segs.at(-1).text)))) segs.pop();
-  return segs.map((s, i) => ({ i, ...s }));
+  return relabel(segs).map((s, i) => ({ i, ...s }));
+}
+
+// Fixes that need the whole chapter: "Name: text" with the opening bracket or quote lost, from someone who speaks
+// with a label elsewhere in the chapter; and a label on a line of its own ("Ley:") with the speech on the next line.
+function relabel(segs) {
+  const known = new Set(segs.filter(s => s.type === 'dialogue' && s.speaker).map(s => s.speaker));
+  const out = [];
+  for (const s of segs) {
+    const m = s.type === 'narration' && s.text.match(BARE_LABEL);
+    const name = m && !NOT_A_NAME.test(m[1]) && !NOT_A_SPEAKER.test(m[1]) ? m[1] : null;
+    if (name && m[2] && known.has(name)) { out.push({ type: 'dialogue', speaker: name, text: unwrapBare(m[2]) }); continue; }
+    const prev = out.at(-1), alone = prev?.type === 'narration' && prev.text.match(BARE_LABEL);
+    if (s.type === 'dialogue' && !s.speaker && alone && !alone[2] && !NOT_A_NAME.test(alone[1]) && !NOT_A_SPEAKER.test(alone[1])) {
+      out.pop(); out.push({ ...s, speaker: alone[1] }); continue;
+    }
+    out.push(s);
+  }
+  return out;
+}
+
+// Segments stored by an earlier parse (the pre-converted PDF chapters) brought up to the current rules: narration
+// is classified again, labels are cleaned, and the chapter-wide fixes apply. Indices are renumbered.
+export function reclassify(segments) {
+  const segs = segments.map(({ i, ...s }) => s.type === 'narration' ? classifyBlock(s.text)
+    : s.type === 'dialogue' && s.speaker ? { ...s, speaker: cleanLabel(s.speaker) } : s)
+    .filter(s => s.type === 'break' || s.text);
+  return relabel(segs).map((s, i) => ({ i, ...s }));
 }
 
 export function summarize(segments) {

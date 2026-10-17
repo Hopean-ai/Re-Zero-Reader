@@ -28,4 +28,7 @@ D1 (`sync` table: synced settings), R2 (generated audio; downloaded chapter page
   the server's keys). syosetu blocks the server: `sources` hands it the Japanese from here;
   offline tests `node scripts/mtl-test.mjs`. Eval output and `.r2/` hold chapter text: never commit them.
 - Voices: WaveNet by default (cheapest); avoid `en-US-Wavenet-B` (no Neural2 twin). Chirp 3: HD voices have no pitch.
+- **Parser changes** (README "Changing the parser"): `node scripts/parse-test.mjs`, then `node scripts/parse-check.mjs`
+  (offline re-parse of every chapter, before vs after, counts only) and after deploying `node scripts/parse-check.mjs clear`
+  (drops the changed chapters' cached parses instead of bumping `PARSER_VERSION`). Rerun `node scripts/speakers.mjs` after.
 - Local dev: `node dev/server.mjs` (port 8787). Scratch files go in `.routine/` (gitignored).

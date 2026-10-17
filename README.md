@@ -51,6 +51,8 @@ shared/mtl-guide.js        WCT style guide compacted for the prompt (generated b
 scripts/convert-pdfs.mjs   one-time PDF → JSON conversion for PDF-only chapters (Arc 4, Arc 3 interludes)
 scripts/smoke-test.mjs     fetch TOC + sample chapters and print parse quality
 scripts/speakers.mjs       pre-gathers every speaker label (counts per chapter + a few lines) for the casting page
+scripts/parse-check.mjs    re-parses every chapter offline before/after a parser change and reports what changes
+scripts/parse-test.mjs     offline tests for speaker labels in the parser
 shared/speakers.js         /api/speakers: that data from R2, owner-only
 public/casting.html        speaker casting page (js/casting.js UI, js/casting-core.js logic; scripts/casting-test.mjs)
 scripts/mtl.mjs            machine-translation CLI: status, translate on the server, eval against an existing translation
@@ -230,6 +232,24 @@ chrF against WCT was 67–77. The test stopped when Claude declined one request 
 `eval` writes the translation, a metrics file and a side-by-side review report (speaker-label agreement, names that
 differ, paragraphs with no counterpart, weak matches, style checks, chrF) to `.routine/mtl-eval/` (gitignored, it
 contains chapter text). Local dev: `MTL_PROVIDER=mock node dev/server.mjs` runs the whole flow with a fake model.
+
+## Changing the parser
+
+Speaker labels the parser reads besides `Name: [text]`: `Name: 「text」` / `“text”`, quoted labels for someone speaking
+under another's name (`“Name”: [text]`), a missing colon (`Name “text”`), `Name: <text>` (Arc 4), speech opened with
+`”`, `‘` or `'`, a known speaker's line whose opening bracket was lost, and a label alone on its line with the speech
+on the next. Labels lose zero-width spaces and emphasis asterisks; a sentence before a colon ("…X had said:") stays
+narration. The pre-converted PDF chapters are brought up to the current rules when served (`reclassify`).
+
+```bash
+node scripts/parse-test.mjs                 # offline tests (node --test)
+node scripts/parse-check.mjs pull           # once: copy the kept chapter pages from R2 (Cloudflare API token)
+node scripts/parse-check.mjs                # re-parse every chapter with HEAD's parser and the working tree's: counts only;
+                                            # fails if any chapter would lose or gain letters
+node scripts/parse-check.mjs clear          # after deploying: drop the changed chapters' cached parses (no PARSER_VERSION bump)
+```
+
+A changed chapter gets a new content hash, so its generated audio is made again the next time it's played.
 
 ## Run locally
 
