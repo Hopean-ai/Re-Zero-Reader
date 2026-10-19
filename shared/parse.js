@@ -116,6 +116,12 @@ const LABELED_OTHER = new RegExp(String.raw`^(${NAME})\s*[:：]\s*([<＜”‘']
 const BARE_LABEL = new RegExp(String.raw`^(${NAME})\s*[:：]\s*([\s\S]*)$`, 'u');
 const NOT_A_SPEAKER = /^(note|notes|tl|t\/n|source|sources|translator|translators|editor|editors|proofreader|chapter|arc|part|prologue|epilogue|https?)$/i;
 const PARTICLES = /^(a|an|and|of|the|in|with|from|to|at|on|de|van|von|el|la|le|du|di|da)$/;
+// Several speakers' lines run together in one paragraph: an interruption inside the first line ("Roy: [Filóre
+// Lugu―― Rom: [Hunter ta Wind Two!]]"), "Felt: […] / Flam: […]" or "Subaru: “…” Emilia: “…”". Another label starts
+// a new line after a closing mark, a slash or a dash; after a comma ("…here, Roz-chi: “…") it is quoted speech.
+const NEXT_LABEL = new RegExp(String.raw`(?<=[\]」』”"―—])\s*(?:\/\s*)?(?=(${NAME})\s*[:：]\s*[\[「『“"])`, 'gu');
+// A paragraph of narration ending with a whole labeled line: "…by towering, grand walls. Subaru: […]".
+const LABEL_AFTER_NARRATION = new RegExp(String.raw`(?<=[.!?…)])\s+(?=(${NAME})\s*[:：]\s*([\[「“]))`, 'gu');
 
 // A label is a speaker's name, a description ("Man with an Eyepatch") or several names ("Beatrice, Emilia &
 // Petra"), not a sentence that happens to precede a colon ("…X had said", "X nodded at Y, saying").
@@ -170,6 +176,36 @@ export function classifyBlock(text) {
   return { type: 'narration', text: t };
 }
 
+// A closing mark left over from the line a piece was cut from ("Pfff.”" of “Pfff.” Emilia: “…”).
+function dropUnmatchedCloser(t) {
+  const c = t.at(-1), o = Object.keys(CLOSERS).find(k => CLOSERS[k] === c);
+  if (!o) return t;
+  const n = ch => t.split(ch).length - 1;
+  return (o === c ? n(c) % 2 : n(c) > n(o)) ? t.slice(0, -1).trim() : t;
+}
+
+// One segment per speaker when a paragraph runs several lines together (NEXT_LABEL, LABEL_AFTER_NARRATION).
+function splitRunTogether(s) {
+  if (s.type === 'narration') {
+    for (const m of s.text.matchAll(LABEL_AFTER_NARRATION)) {
+      if (NOT_A_NAME.test(m[1]) || NOT_A_SPEAKER.test(m[1]) || s.text.at(-1) !== CLOSERS[m[2]]) continue;
+      const rest = classifyBlock(s.text.slice(m.index + m[0].length));
+      if (rest.type === 'dialogue' && rest.speaker) return [{ ...s, text: s.text.slice(0, m.index).trim() }, ...splitRunTogether(rest)];
+    }
+    return [s];
+  }
+  if (s.type !== 'dialogue' || !s.speaker) return [s];
+  const cuts = [...s.text.matchAll(NEXT_LABEL)].filter(m => !NOT_A_NAME.test(m[1]) && !NOT_A_SPEAKER.test(m[1]));
+  if (!cuts.length) return [s];
+  const out = [{ ...s, text: dropUnmatchedCloser(s.text.slice(0, cuts[0].index).trim()) }];
+  for (let k = 0; k < cuts.length; k++) {
+    const piece = classifyBlock(s.text.slice(cuts[k].index + cuts[k][0].length, cuts[k + 1]?.index).trim());
+    if (piece.type !== 'dialogue' || !piece.speaker) return [s];
+    out.push({ ...piece, text: dropUnmatchedCloser(piece.text) });
+  }
+  return out;
+}
+
 export function blocksToSegments(blocks, { title } = {}) {
   const segs = [];
   // Drop leading lines that just repeat the chapter title (e.g. "Chapter 1:" / "The Unfamiliar Ceiling").
@@ -184,12 +220,13 @@ export function blocksToSegments(blocks, { title } = {}) {
     // Some posts put several lines in one <p> separated by <br>.
     for (const line of b.text.split('\n')) {
       if (!line.trim()) continue;
-      const s = classifyBlock(line);
-      if (s.type === 'break' && (segs.length === 0 || segs.at(-1).type === 'break')) continue;
-      if (s.type !== 'break' && !s.text) continue;
-      // Stray punctuation-only narration ("! —", ". —") from inline formatting splits.
-      if (s.type === 'narration' && !/[\p{L}\p{N}]/u.test(s.text)) continue;
-      segs.push(s);
+      for (const s of splitRunTogether(classifyBlock(line))) {
+        if (s.type === 'break' && (segs.length === 0 || segs.at(-1).type === 'break')) continue;
+        if (s.type !== 'break' && !s.text) continue;
+        // Stray punctuation-only narration ("! —", ". —") from inline formatting splits.
+        if (s.type === 'narration' && !/[\p{L}\p{N}]/u.test(s.text)) continue;
+        segs.push(s);
+      }
     }
   }
   const nav = /^(next|previous|prev)\s+(chapter|part)\b|^(table of contents?|toc)$/i;
@@ -220,6 +257,7 @@ function relabel(segs) {
 export function reclassify(segments) {
   const segs = segments.map(({ i, ...s }) => s.type === 'narration' ? classifyBlock(s.text)
     : s.type === 'dialogue' && s.speaker ? { ...s, speaker: cleanLabel(s.speaker) } : s)
+    .flatMap(splitRunTogether)
     .filter(s => s.type === 'break' || s.text);
   return relabel(segs).map((s, i) => ({ i, ...s }));
 }

@@ -71,3 +71,18 @@ test('reclassify brings stored segments up to date and renumbers them', () => {
     { i: 3, type: 'break', text: '' },
   ]);
 });
+
+test('several speakers run together in one paragraph', () => {
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  assert.deepEqual(rows(['Kiri: [Rise up, flame―― Lio: [Not so fast!]]']), [['dialogue', 'Kiri', 'Rise up, flame――'], ['dialogue', 'Lio', 'Not so fast!']]);
+  assert.deepEqual(rows(['Kiri: [Left or right?] / Lio: [Left.]']), [['dialogue', 'Kiri', 'Left or right?'], ['dialogue', 'Lio', 'Left.']]);
+  assert.deepEqual(rows(['Kiri: “Hm.” Lio: “Ha.” ???: “Who?”']), [['dialogue', 'Kiri', 'Hm.'], ['dialogue', 'Lio', 'Ha.'], ['dialogue', '???', 'Who?']]);
+  assert.deepEqual(rows(['Kiri: “He said “no” to me.” Lio: “Oh.”']), [['dialogue', 'Kiri', 'He said “no” to me.'], ['dialogue', 'Lio', 'Oh.']]);
+  assert.deepEqual(rows(['The gate was shut. Kiri: [Typical.]']), [['narration', null, 'The gate was shut.'], ['dialogue', 'Kiri', 'Typical.']]);
+  // Quoted or described speech stays in one line.
+  assert.deepEqual(rows(['Kiri: [Guess what you said, Lio: “Not me.”]']), [['dialogue', 'Kiri', 'Guess what you said, Lio: “Not me.”']]);
+  assert.deepEqual(rows(['And so it got its name—Dubbed: “Big Win”']), [['narration', null, 'And so it got its name—Dubbed: “Big Win”']]);
+  assert.deepEqual(rows(['The gate was shut. Kiri: [Typical.] And so it went.']).length, 1);
+  assert.deepEqual(reclassify([{ i: 0, type: 'dialogue', speaker: 'Kiri', text: 'Hm.” Lio: “Ha.' }]),
+    [{ i: 0, type: 'dialogue', speaker: 'Kiri', text: 'Hm.' }, { i: 1, type: 'dialogue', speaker: 'Lio', text: 'Ha.' }]);
+});
