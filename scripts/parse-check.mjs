@@ -11,7 +11,8 @@
 // Pages not kept yet are downloaded once from the translator's site and kept in .routine/pages/ (gitignored: chapter
 // text). The reading list comes from .routine/speakers/toc.json (scripts/speakers.mjs) or the deployed reader.
 // Every chapter must keep exactly the same letters (speaker labels included): a parser change may move text between
-// a label and its line, never lose or invent it. Changed chapter ids go to .routine/parse-check.json, for clearing
+// a label and its line, never lose or invent it. Only a repeated speaker name (a line picked up again after another
+// speaker cut in) may add letters; those chapters are listed separately. Changed chapter ids go to .routine/parse-check.json, for clearing
 // their cached parses after the change is deployed.
 
 import fs from 'node:fs/promises';
@@ -77,6 +78,13 @@ const env = {
   ASSETS: { async fetch(req) { try { return new Response(await fs.readFile(path.join(root, 'public', new URL(req.url).pathname))); } catch { return new Response('', { status: 404 }); } } },
 };
 const letters = segs => segs.map(s => (s.speaker ?? '') + s.text).join('').replace(/[^\p{L}\p{N}]/gu, '');
+// A line cut into by another speaker and picked up again repeats its speaker's name: letters added, but no text. Same
+// letters once every speaker name is taken out means only names were repeated (reported, not a failure).
+const namesOnly = (a, b) => {
+  const names = [...new Set([...a, ...b].map(s => (s.speaker ?? '').replace(/[^\p{L}\p{N}]/gu, '')))].filter(Boolean).sort((x, y) => y.length - x.length);
+  const strip = segs => names.reduce((t, n) => t.split(n).join(''), letters(segs));
+  return strip(a) === strip(b);
+};
 const speakers = segs => { const m = {}; for (const s of segs) { const k = s.type === 'dialogue' ? s.speaker ?? '(unlabeled)' : `(${s.type})`; m[k] = (m[k] ?? 0) + 1; } return m; };
 
 async function check(ref) {
@@ -86,7 +94,7 @@ async function check(ref) {
   const before = await parserAt(ref);
   const now = (await import(pathToFileURL(path.join(root, 'shared/api.js')).href)).buildChapter;
   const entries = toc.chapters.filter(c => c.kind !== 'mtl');
-  const changed = [], delta = {}, lost = [], failed = [];
+  const changed = [], delta = {}, lost = [], repeated = [], failed = [];
   let done = 0;
   for (const entry of entries) {
     let a, b;
@@ -95,7 +103,7 @@ async function check(ref) {
     if (++done % 50 === 0) process.stdout.write(`  ${done}/${entries.length}\r`);
     const strip = segs => JSON.stringify(segs.map(({ i, ...s }) => s));
     if (strip(a.segments) === strip(b.segments)) continue;
-    if (letters(a.segments) !== letters(b.segments)) lost.push(entry.id);
+    if (letters(a.segments) !== letters(b.segments)) (namesOnly(a.segments, b.segments) ? repeated : lost).push(entry.id);
     const sa = speakers(a.segments), sb = speakers(b.segments);
     for (const k of new Set([...Object.keys(sa), ...Object.keys(sb)])) { const d = (sb[k] ?? 0) - (sa[k] ?? 0); if (d) delta[k] = (delta[k] ?? 0) + d; }
     // Lines that differ, matched as a multiset so a merged line doesn't count everything after it.
@@ -110,6 +118,7 @@ async function check(ref) {
   console.log('Line counts per speaker, after − before:');
   for (const [k, d] of Object.entries(delta).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]))) console.log(`  ${d > 0 ? '+' : ''}${d}\t${JSON.stringify(k)}`);
   console.log(`Chapters whose letters differ (text lost or invented): ${lost.length ? lost.join(', ') : 'none'}`);
+  if (repeated.length) console.log(`Chapters that only repeat speaker names (a line picked up again after another cut in): ${repeated.join(', ')}`);
   console.log('Changed chapters:\n  ' + changed.map(c => `${c.id}: ${c.lines} line${c.lines === 1 ? '' : 's'}${c.segments ? ` (${c.segments > 0 ? '+' : ''}${c.segments} segments)` : ''}`).join('\n  '));
   await fs.writeFile(path.join(root, '.routine/parse-check.json'), JSON.stringify({ ref, changed: changed.map(c => c.id) }, null, 1));
   if (lost.length) process.exitCode = 1;

@@ -239,8 +239,9 @@ Speaker labels the parser reads besides `Name: [text]`: `Name: 「text」` / `�
 under another's name (`“Name”: [text]`), a missing colon (`Name “text”`), `Name: <text>` (Arc 4), speech opened with
 `”`, `‘` or `'`, a known speaker's line whose opening bracket was lost, and a label alone on its line with the speech
 on the next. A paragraph that runs several speakers' lines together is split into one line each: an interruption
-inside the first line (`A: [Spell―― B: [Counter!]]`), `A: […] / B: […]`, `A: “…” B: “…”`, and narration ending in a
-whole labeled line. Labels lose zero-width spaces and emphasis asterisks; a sentence before a colon ("…X had said:") stays
+inside the first line (`A: [Spell―― B: [Counter!]]`, or `A: [Ahhh B: [Now.] Ahhh]` where A picks up again after B),
+`A: […] / B & C: […]`, `A: “…” B: “…”`, and narration ending in a whole labeled line. A paragraph that closes a
+speaker's still-open `[` (even after a scene break) continues that speaker's line. Labels lose zero-width spaces and emphasis asterisks; a sentence before a colon ("…X had said:") stays
 narration. The pre-converted PDF chapters are brought up to the current rules when served (`reclassify`).
 
 ```bash

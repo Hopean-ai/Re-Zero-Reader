@@ -119,7 +119,12 @@ const PARTICLES = /^(a|an|and|of|the|in|with|from|to|at|on|de|van|von|el|la|le|d
 // Several speakers' lines run together in one paragraph: an interruption inside the first line ("Roy: [Filóre
 // Lugu―― Rom: [Hunter ta Wind Two!]]"), "Felt: […] / Flam: […]" or "Subaru: “…” Emilia: “…”". Another label starts
 // a new line after a closing mark, a slash or a dash; after a comma ("…here, Roz-chi: “…") it is quoted speech.
-const NEXT_LABEL = new RegExp(String.raw`(?<=[\]」』”"―—])\s*(?:\/\s*)?(?=(${NAME})\s*[:：]\s*[\[「『“"])`, 'gu');
+// Labels here may name a group ("Rachins & Gaston").
+const GROUP = String.raw`(?:${NAME})(?:\s+(?:&|and)\s+(?:${NAME}))*`;
+const NEXT_LABEL = new RegExp(String.raw`(?<=[\]」』”"―—])\s*(?:\/\s*)?(?=(${GROUP})\s*[:：]\s*[\[「『“"])`, 'gu');
+// Another speaker's whole bracketed line in the middle of one, after any word: "Petra: [AAAA Aldebaran: [――Play
+// ball.] AAAA]". The text after it is the first speaker's again. Brackets only, and the inner line must close.
+const NESTED_LABEL = new RegExp(String.raw`(?<=[^\s,，、:：&])\s+(?=(${GROUP})\s*[:：]\s*\[)`, 'gu');
 // A paragraph of narration ending with a whole labeled line: "…by towering, grand walls. Subaru: […]".
 const LABEL_AFTER_NARRATION = new RegExp(String.raw`(?<=[.!?…)])\s+(?=(${NAME})\s*[:：]\s*([\[「“]))`, 'gu');
 
@@ -184,7 +189,22 @@ function dropUnmatchedCloser(t) {
   return (o === c ? n(c) % 2 : n(c) > n(o)) ? t.slice(0, -1).trim() : t;
 }
 
-// One segment per speaker when a paragraph runs several lines together (NEXT_LABEL, LABEL_AFTER_NARRATION).
+// Index of the mark closing the span that opens at t[from] (nested brackets counted), or -1.
+function spanEnd(t, from) {
+  const o = t[from], c = CLOSERS[o];
+  for (let k = from + 1, depth = 1; k < t.length; k++) {
+    if (t[k] === c && --depth === 0) return k;
+    if (t[k] === o && o !== c) depth++;
+  }
+  return -1;
+}
+const LABEL_START = new RegExp(String.raw`^(?:${GROUP})\s*[:：]\s*`, 'u');
+const opensAt = t => t.match(LABEL_START)?.[0].length ?? -1;
+// The line's own bracket or quote has closed: "Pfff.”" in “Pfff.” Emilia: “…”.
+const closes = t => Object.entries(CLOSERS).some(([o, c]) => o !== c && t.split(c).length > t.split(o).length);
+
+// One segment per speaker when a paragraph runs several lines together (NEXT_LABEL, NESTED_LABEL,
+// LABEL_AFTER_NARRATION).
 function splitRunTogether(s) {
   if (s.type === 'narration') {
     for (const m of s.text.matchAll(LABEL_AFTER_NARRATION)) {
@@ -195,13 +215,23 @@ function splitRunTogether(s) {
     return [s];
   }
   if (s.type !== 'dialogue' || !s.speaker) return [s];
-  const cuts = [...s.text.matchAll(NEXT_LABEL)].filter(m => !NOT_A_NAME.test(m[1]) && !NOT_A_SPEAKER.test(m[1]));
+  const t = s.text, start = m => m.index + m[0].length;
+  const nested = [...t.matchAll(NESTED_LABEL)].filter(m => spanEnd(t, start(m) + opensAt(t.slice(start(m)))) !== -1);
+  const cuts = [...t.matchAll(NEXT_LABEL), ...nested].filter(m => !NOT_A_NAME.test(m[1]) && !NOT_A_SPEAKER.test(m[1]))
+    .sort((a, b) => start(a) - start(b))
+    .filter((m, k, all) => k === 0 || start(m) >= start(all[k - 1]) + all[k - 1][1].length);
   if (!cuts.length) return [s];
-  const out = [{ ...s, text: dropUnmatchedCloser(s.text.slice(0, cuts[0].index).trim()) }];
+  const first = t.slice(0, cuts[0].index).trim(), stillOpen = !closes(first);
+  const out = [{ ...s, text: dropUnmatchedCloser(first) }];
   for (let k = 0; k < cuts.length; k++) {
-    const piece = classifyBlock(s.text.slice(cuts[k].index + cuts[k][0].length, cuts[k + 1]?.index).trim());
+    let p = t.slice(start(cuts[k]), cuts[k + 1]?.index).trim(), after = '';
+    // An inner line that closes before the piece ends, inside a line still open, gives the rest back to its speaker.
+    const end = spanEnd(p, opensAt(p));
+    if (stillOpen && end !== -1 && /[\p{L}\p{N}]/u.test(p.slice(end + 1))) { after = p.slice(end + 1).trim(); p = p.slice(0, end + 1); }
+    const piece = classifyBlock(p);
     if (piece.type !== 'dialogue' || !piece.speaker) return [s];
     out.push({ ...piece, text: dropUnmatchedCloser(piece.text) });
+    if (after) out.push({ ...s, text: dropUnmatchedCloser(after) });
   }
   return out;
 }
@@ -216,11 +246,21 @@ export function blocksToSegments(blocks, { title } = {}) {
     const head = blocks.slice(0, 5).filter(b => !/^h[1-3]$/.test(b.tag) && !(norm(b.text) && nt.includes(norm(b.text))));
     blocks = [...head, ...blocks.slice(5)];
   }
+  // Speaker whose "[" is still open at the end of their paragraph: a later unlabeled paragraph that closes it, even
+  // across a scene break, continues their line ("Petra: [AAAA…" / "×　×　×" / "AAAA… Aldebaran: […] AAAA]").
+  let open = null;
+  const count = (t, ch) => t.split(ch).length - 1;
   for (const b of blocks) {
     // Some posts put several lines in one <p> separated by <br>.
     for (const line of b.text.split('\n')) {
       if (!line.trim()) continue;
-      for (const s of splitRunTogether(classifyBlock(line))) {
+      let c = classifyBlock(line);
+      if (open && c.type !== 'break' && count(line, ']') > count(line, '[')) c = classifyBlock(`${open}: [${line.trim()}`);
+      if (c.type !== 'break' && /[\p{L}\p{N}]/u.test(c.text)) {
+        const opener = line.trim()[opensAt(line.trim())];
+        open = c.type === 'dialogue' && c.speaker && opener === '[' && count(line, '[') > count(line, ']') ? c.speaker : null;
+      }
+      for (const s of splitRunTogether(c)) {
         if (s.type === 'break' && (segs.length === 0 || segs.at(-1).type === 'break')) continue;
         if (s.type !== 'break' && !s.text) continue;
         // Stray punctuation-only narration ("! —", ". —") from inline formatting splits.

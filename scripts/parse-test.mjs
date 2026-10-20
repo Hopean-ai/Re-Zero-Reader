@@ -86,3 +86,20 @@ test('several speakers run together in one paragraph', () => {
   assert.deepEqual(reclassify([{ i: 0, type: 'dialogue', speaker: 'Kiri', text: 'Hm.” Lio: “Ha.' }]),
     [{ i: 0, type: 'dialogue', speaker: 'Kiri', text: 'Hm.' }, { i: 1, type: 'dialogue', speaker: 'Lio', text: 'Ha.' }]);
 });
+
+test('another speaker cutting into a line, and a line that runs on past a scene break', () => {
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  assert.deepEqual(rows(['Kiri: [Ohhhh Lio: [――Now.] Ohhhh']), [['dialogue', 'Kiri', 'Ohhhh'], ['dialogue', 'Lio', '――Now.'], ['dialogue', 'Kiri', 'Ohhhh']]);
+  assert.deepEqual(rows(['Kiri: [Ohhhh', '※ ※ ※', 'Ahhhh Lio: [Again.] Ahhhh]', 'Narration.']), [
+    ['dialogue', 'Kiri', 'Ohhhh'], ['break', null, ''], ['dialogue', 'Kiri', 'Ahhhh'], ['dialogue', 'Lio', 'Again.'], ['dialogue', 'Kiri', 'Ahhhh'], ['narration', null, 'Narration.']]);
+  // Quoted speech and a line that never closes stay as they are; an open line ends at the next paragraph that isn't a break.
+  assert.deepEqual(rows(['Kiri: [I said to him, Lio: [go] and he went.]']).length, 1);
+  assert.deepEqual(rows(['Kiri: [Wait Lio: [no']).length, 1);
+  assert.deepEqual(rows(['Kiri: [Ohhhh', 'Narration.', 'A list [1] ends] here.']).map(x => x[0]), ['dialogue', 'narration', 'narration']);
+});
+
+test('group labels in a run of lines, and text between lines that is not a continuation', () => {
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  assert.deepEqual(rows(['Kiri: [One.] / Lio & Tess: [Two.] / Lio: [Three.]']), [['dialogue', 'Kiri', 'One.'], ['dialogue', 'Lio & Tess', 'Two.'], ['dialogue', 'Lio', 'Three.']]);
+  assert.deepEqual(rows(['Kiri: [Ohhhh', '×　×　×', 'Ahhhh Lio: [Again.] Ahhhh]']).map(x => x[1]), ['Kiri', 'Kiri', 'Lio', 'Kiri']);
+});
