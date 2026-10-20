@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-20.1';
+export const APP_VERSION = '2026-10-20.2';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -43,6 +43,29 @@ async function getJSON(url, headers) {
 async function getChapter(id) {
   if (!chapterCache.has(id)) chapterCache.set(id, getJSON(`${API}/chapter/${encodeURIComponent(id)}`, sync.code ? { 'x-sync-code': sync.code } : undefined).catch(e => { chapterCache.delete(id); throw e; }));
   return chapterCache.get(id);
+}
+// The cloud audio was planned from another version of a chapter than the copy loaded here (the parser changed while
+// the app was open): load that version (the ?v= keeps edge-cached copies of the old one out), and if it's the chapter
+// on screen, reopen it at the same line and carry on playing.
+const staleTried = new Set();
+async function onStale(ch, hash) {
+  const key = `${ch.id}@${hash}`, current = ch.id === chapter?.id, cur = current ? items[reader.pos] : null;
+  if (staleTried.has(key)) { if (current) toast('This chapter changed. Reopen it to keep listening.', { ms: 6000 }); return; }
+  staleTried.add(key);
+  const p = getJSON(`${API}/chapter/${encodeURIComponent(ch.id)}?v=${hash}`, sync.code ? { 'x-sync-code': sync.code } : undefined);
+  chapterCache.set(ch.id, p.catch(e => { chapterCache.delete(ch.id); throw e; }));
+  if (!current) return;
+  let fresh;
+  try { fresh = await p; } catch (e) { return toast(`Couldn't load the updated chapter: ${e.message}`, { ms: 6000 }); }
+  if (ch.id === chapter?.id) openChapter(ch.id, samePlace(cur, fresh.segments), { autoplay: true });
+}
+// The line being read, in a re-parsed copy of its chapter: the same text, or the line it was split into that starts
+// it, nearest its old place.
+function samePlace(cur, segs) {
+  if (!cur || cur.i < 0) return -1;
+  const near = list => list.sort((a, b) => Math.abs(a.i - cur.i) - Math.abs(b.i - cur.i))[0]?.i;
+  return near(segs.filter(s => s.text === cur.text)) ?? near(segs.filter(s => s.text && cur.text.startsWith(s.text)))
+    ?? Math.min(cur.i, segs.length - 1);
 }
 const saveSettings = () => store.save('settings', settings);
 const saveRules = () => { store.save('rules', rules); compiled = compileRules(rules); sync.touch('rules'); cloud.invalidate(); };
@@ -210,6 +233,7 @@ const cloud = new CloudPlayer({
   onIndex: p => onIndex(p),
   onEnd: () => onChapterEnd(),
   onState,
+  onStale: (ch, hash) => onStale(ch, hash),
   onBuffering: on => { document.body.classList.toggle('buffering', on); if (on) $('#lineInfo').textContent = 'Preparing audio…'; else $('#lineInfo').textContent = `Line ${Math.max(cloud.pos, 0)} of ${items.length - 1}`; },
   onStatus: st => { cloudStatus = st; renderCloudStatus(); },
   onUsage: u => { cloudUsage = u; if ($('#dlgVoices').open) renderMeter(); },

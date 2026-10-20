@@ -121,7 +121,12 @@ class Job {
   init() {
     return this.initP ??= Promise.resolve(this.p.planFor(this.chapter))
       .then(async plan => this.p.post('/audio/plan', { chapterId: this.chapter.id, plan, rules: this.p.rules(), fmt: (await canDecodeOpus()) ? 2 : 1 }))
-      .then(r => { Object.assign(this, { id: r.job, parts: r.parts, size: r.size, chars: r.chars }); for (const x of r.ready) this.ready.set(x.k, x); this.p.status(this); this.p.onUsage?.(r.usage); return this; })
+      .then(r => {
+        // The server planned another version of this chapter than the one on screen (the parser changed since it was
+        // loaded): its line numbers wouldn't match the page, so the app loads that version first.
+        if (r.contentHash && this.chapter.contentHash && r.contentHash !== this.chapter.contentHash) throw Object.assign(new Error('This chapter was updated'), { stale: r.contentHash });
+        Object.assign(this, { id: r.job, parts: r.parts, size: r.size, chars: r.chars }); for (const x of r.ready) this.ready.set(x.k, x); this.p.status(this); this.p.onUsage?.(r.usage); return this;
+      })
       .catch(e => { this.initP = null; throw e; });
   }
   part(k) {
@@ -156,7 +161,7 @@ class Job {
 
 export class CloudPlayer {
   constructor(opts) {
-    Object.assign(this, opts); // api, code(), planFor(ch), rules(), canHold(), onIndex, onEnd, onState, onFallback, onStatus, onUsage, onNearEnd
+    Object.assign(this, opts); // api, code(), planFor(ch), rules(), canHold(), onIndex, onEnd, onState, onFallback, onStale, onStatus, onUsage, onNearEnd
     this.items = []; this.pos = 0; this.playing = false; this.gen = 0; this._rate = 1;
     this.jobs = new Map(); this.cur = null; this.switching = false; this.internalAt = 0;
     const a = this.audio = new Audio();
@@ -339,14 +344,16 @@ export class CloudPlayer {
     this.quiet();
     this.busy(false);
     this.setPlaying(false);
+    if (e.stale && this.chapter) return this.dropStale(this.chapter, e.stale);
     this.onFallback?.(e);
   }
+  dropStale(chapter, hash) { this.jobs.get(chapter.id)?.dispose(); this.jobs.delete(chapter.id); this.onStale?.(chapter, hash); }
 
   // Warm the next chapter so auto-advance starts instantly (also on the lock screen).
   prefetchChapter(chapter) {
     if (!chapter || this.jobs.has(chapter.id) && this.jobs.get(chapter.id).initP) return;
     const j = this.jobFor(chapter);
-    j.init().then(() => j.part(0)).then(() => j.blob(0)).catch(() => {});
+    j.init().then(() => j.part(0)).then(() => j.blob(0)).catch(e => { if (e.stale) this.dropStale(chapter, e.stale); });
   }
 
   async sample(text, prof) {

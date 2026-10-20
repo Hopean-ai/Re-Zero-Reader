@@ -191,7 +191,8 @@ export async function handleAudio(request, env, url, { loadChapter, cached }) {
       await env.AUDIO.put(`${base}/job.json`, JSON.stringify({ chapterId, contentHash: chapter.contentHash, profileHash, size, parts, lines, chars, createdAt: Date.now() }), { httpMetadata: { contentType: 'application/json' } });
     }
     const m = monthKey();
-    return json({ job, parts, size, chars, ready: await readyParts(env, base, parts), usage: { month: m, ...await usage.meter(m), caps: caps(env) }, provider: tts.name });
+    // contentHash: the version of the chapter the lines were planned from (the app checks it matches what it shows).
+    return json({ job, contentHash: chapter.contentHash, parts, size, chars, ready: await readyParts(env, base, parts), usage: { month: m, ...await usage.meter(m), caps: caps(env) }, provider: tts.name });
   }
 
   if (path === '/api/audio/batch' && request.method === 'POST') {
