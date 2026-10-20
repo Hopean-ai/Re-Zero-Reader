@@ -5,7 +5,7 @@
 // Generation is listening-driven: only the part being played plus a short lookahead (~3 parts,
 // ≈ 6–10 min) is generated, so stopping early doesn't spend characters on unheard text.
 
-import { silence, MOCK_FORMAT } from './mp3.js';
+import { silence, parseHeader, MOCK_FORMAT } from './mp3.js';
 import { CHARACTERS, hash } from './voices.js';
 
 export const voiceType = (name = '') => /Chirp3-HD/i.test(name) ? 'chirp3hd' : /Neural2/i.test(name) ? 'neural2' : /Wavenet/i.test(name) ? 'wavenet' : 'other';
@@ -14,6 +14,10 @@ export const supportsPitch = type => type === 'wavenet' || type === 'neural2';
 // Standout characters get Chirp 3: HD (most natural, no pitch control → each needs its own voice).
 export const STANDOUT = ['Subaru', 'Emilia', 'Rem', 'Beatrice'];
 const LOOKAHEAD = 3;
+// Silence put in front of every freshly started slice. Browsers can drop the first moments of a new source
+// while output (and the pitch-preserving time-stretch at non-1× speeds) warms up, which clipped the first
+// words of the line; with a lead-in they drop silence instead.
+const LEAD = 0.6;
 const OFFSETS = [0, 2, -2, 4, -3, 1, -1, 5, -4, 3]; // semitones
 
 const silentUrl = (() => { let u; return () => u ??= URL.createObjectURL(new Blob([silence(MOCK_FORMAT, 0.25).bytes], { type: 'audio/mpeg' })); })();
@@ -245,13 +249,23 @@ export class CloudPlayer {
       if (a.dataset.key !== key || a.ended || !a.src) {
         // Start exactly at the line: a byte slice of the part (no time-seeking inside mixed-bitrate MP3).
         // Mixed parts are PCM: a WAV header plus the samples from the line onward.
-        let blob;
-        if (url.pcm) { const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from); blob = new Blob([wavHeader(rest.size, url.rate), rest], { type: 'audio/wav' }); }
-        else blob = byte ? url.slice(byte, url.size, 'audio/mpeg') : url;
+        let blob, lead = 0;
+        if (url.pcm) {
+          const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from), pad = new Uint8Array(Math.round(LEAD * url.rate) * 2);
+          lead = pad.length / 2 / url.rate;
+          blob = new Blob([wavHeader(pad.length + rest.size, url.rate), pad, rest], { type: 'audio/wav' });
+        } else {
+          // Silent frames in the part's own format (read from the slice's first frame header).
+          const raw = new Uint8Array(await url.slice(byte, byte + 4).arrayBuffer()), fmt = parseHeader(raw, 0);
+          const pad = silence(fmt && { ...fmt, raw }, LEAD);
+          lead = pad.duration;
+          blob = new Blob([pad.bytes, byte ? url.slice(byte, url.size) : url], { type: 'audio/mpeg' });
+        }
+        if (g !== this.gen) return;
         const src = URL.createObjectURL(blob);
         if (this.srcUrl) URL.revokeObjectURL(this.srcUrl);
         this.srcUrl = src; a.loop = false; a.src = src; a.dataset.key = key;
-        this.offset = line?.start ?? 0;
+        this.offset = line?.start ?? 0; this.lead = lead;
         await new Promise((res, rej) => { a.addEventListener('loadedmetadata', res, { once: true }); a.addEventListener('error', () => rej(new Error('audio failed to load')), { once: true }); });
       } else a.currentTime = 0; // same slice: replay from its start
       if (g !== this.gen) return;
@@ -262,7 +276,7 @@ export class CloudPlayer {
   }
   tick() {
     if (!this.playing || !this.cur || this.seeking || this.audio.loop) return; // loop = silence while preparing
-    const t = this.audio.currentTime + (this.offset ?? 0), lines = this.cur.info.lines;
+    const t = Math.max(0, this.audio.currentTime - (this.lead ?? 0)) + (this.offset ?? 0), lines = this.cur.info.lines;
     let cur = lines[0];
     for (const l of lines) { if (l.start <= t + 0.05) cur = l; else break; }
     const p = this.items.findIndex(s => s.i === cur.i);
