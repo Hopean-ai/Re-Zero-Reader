@@ -216,6 +216,7 @@ node scripts/mtl.mjs translate --ahead 3    # translate the next 3 after the rea
 node scripts/mtl.mjs translate --all        # everything (asks first)
 node scripts/mtl.mjs relabel mtl--a3-c55    # DeepL chapter left without speaker labels: ask Claude again
 node scripts/mtl.mjs sources                # hand the server every MTL chapter's Japanese (syosetu blocks the server)
+node scripts/new-chapters.mjs --translate   # WCT posts and Japanese episodes from the last 24 h; translate the new MTL ones
 node scripts/mtl.mjs reassemble mtl--a3-c55 # rebuild a finished chapter from its stored parts after a fix
 node scripts/mtl.mjs eval 10 24 --parts 1 --labels --pronouns --label-effort high --judge   # DeepL + Claude's reading on a chapter WCT did
 node scripts/mtl.mjs eval-set --labels --pronouns --label-effort high --judge             # the same over the evaluation set
