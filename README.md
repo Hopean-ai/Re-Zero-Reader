@@ -242,7 +242,9 @@ under another's name (`“Name”: [text]`), a missing colon (`Name “text”`)
 on the next. A paragraph that runs several speakers' lines together is split into one line each: an interruption
 inside the first line (`A: [Spell―― B: [Counter!]]`, or `A: [Ahhh B: [Now.] Ahhh]` where A picks up again after B),
 `A: […] / B & C: […]`, `A: “…” B: “…”`, and narration ending in a whole labeled line. A paragraph that closes a
-speaker's still-open `[` (even after a scene break) continues that speaker's line. Labels lose zero-width spaces and emphasis asterisks; a sentence before a colon ("…X had said:") stays
+speaker's still-open `[` (even after a scene break) continues that speaker's line. Translator's notes in the story (`[T/N: …]`,
+`(TL Note: …)`, `T/N: …`) are dropped, or cut out of the line they sit in; parse-check then lists those chapters as
+losing letters, which is expected. Labels lose zero-width spaces and emphasis asterisks; a sentence before a colon ("…X had said:") stays
 narration. The pre-converted PDF chapters are brought up to the current rules when served (`reclassify`).
 
 ```bash

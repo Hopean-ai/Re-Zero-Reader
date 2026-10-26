@@ -236,6 +236,12 @@ function splitRunTogether(s) {
   return out;
 }
 
+// Translator's notes inside the story ("[T/N: Subaru says “tanma”, …]", kagurojp): a paragraph that is only a note is
+// dropped, a note inside a line is cut out. The note's own brackets or parentheses mark where it ends.
+const TL_NOTE_START = String.raw`(?:T\/N|TN|N\/T|TL ?notes?|translator'?s? notes?)\s*[:：]`;
+const TL_NOTE_LINE = new RegExp(String.raw`^(?:\[\s*${TL_NOTE_START}[\s\S]*\]|\(\s*${TL_NOTE_START}[\s\S]*\)|${TL_NOTE_START}[\s\S]*)$`, 'i');
+const TL_NOTE_INLINE = new RegExp(String.raw`\s*(?:\[\s*${TL_NOTE_START}[^\]]*\]|\(\s*${TL_NOTE_START}[^)]*\))`, 'gi');
+
 export function blocksToSegments(blocks, { title } = {}) {
   const segs = [];
   // Drop leading lines that just repeat the chapter title (e.g. "Chapter 1:" / "The Unfamiliar Ceiling").
@@ -252,7 +258,9 @@ export function blocksToSegments(blocks, { title } = {}) {
   const count = (t, ch) => t.split(ch).length - 1;
   for (const b of blocks) {
     // Some posts put several lines in one <p> separated by <br>.
-    for (const line of b.text.split('\n')) {
+    for (const raw of b.text.split('\n')) {
+      if (TL_NOTE_LINE.test(raw.trim())) continue;
+      const line = raw.replace(TL_NOTE_INLINE, '');
       if (!line.trim()) continue;
       let c = classifyBlock(line);
       if (open && c.type !== 'break' && count(line, ']') > count(line, '[')) c = classifyBlock(`${open}: [${line.trim()}`);

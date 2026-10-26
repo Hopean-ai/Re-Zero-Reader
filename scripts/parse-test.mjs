@@ -103,3 +103,11 @@ test('group labels in a run of lines, and text between lines that is not a conti
   assert.deepEqual(rows(['Kiri: [One.] / Lio & Tess: [Two.] / Lio: [Three.]']), [['dialogue', 'Kiri', 'One.'], ['dialogue', 'Lio & Tess', 'Two.'], ['dialogue', 'Lio', 'Three.']]);
   assert.deepEqual(rows(['Kiri: [Ohhhh', '×　×　×', 'Ahhhh Lio: [Again.] Ahhhh]']).map(x => x[1]), ['Kiri', 'Kiri', 'Lio', 'Kiri']);
 });
+
+test("translator's notes are not read out", () => {
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  assert.deepEqual(rows(['“Time out, wait…”', '[T/N: He says “tanma” here.]', '(TL Note: a pun.)', 'T/N: Not a car.', 'He ran [T/N: fast] off.', '“Hi (T/N: hello),” she said.']),
+    [['dialogue', null, 'Time out, wait…'], ['narration', null, 'He ran off.'], ['narration', null, '“Hi,” she said.']]);
+  assert.deepEqual(rows(['Kiri: [Tanma!] [T/N: time-out]']), [['dialogue', 'Kiri', 'Tanma!']]);
+  assert.deepEqual(rows(['The TN: label on the box.']).length, 1);   // not a note: doesn't start the line or a bracket
+});
