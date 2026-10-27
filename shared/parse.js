@@ -155,6 +155,22 @@ export function cleanText(t) {
   return t.replace(/\[\d{1,2}\]/g, '').replace(/[ \t]+/g, ' ').trim();
 }
 
+// Does the opening quote close partway, with words after it (“Hag” was …, "…," he said)? Quotes opened inside it
+// ("I heard "no” from him.”) are skipped; a straight " opens a quote after a space and closes one after a word.
+function closedBeforeWords(body) {
+  let depth = 0;
+  for (let k = 0; k < body.length; k++) {
+    const ch = body[k];
+    const opens = ch === '“' || (ch === '"' && (k === 0 || /[\s(―—-]/.test(body[k - 1])) && /\S/.test(body[k + 1] ?? ''));
+    if (opens) depth++;
+    else if (ch === '”' || ch === '"') {
+      if (depth) depth--;
+      else if (/^[.,!?…~―—-]*\s+[\p{L}\p{N}]/u.test(body.slice(k + 1))) return true;
+    }
+  }
+  return false;
+}
+
 export function classifyBlock(text) {
   if (isSeparator(text)) return { type: 'break', text: '' };
   // Bare section numbers ("1", "2" …) used as scene breaks on some translator sites.
@@ -179,10 +195,12 @@ export function classifyBlock(text) {
     return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
   }
   // Double-quoted speech with the marks mixed or lost (Arc 3's Google Docs chapters): "…”, “…", “…“, punctuation
-  // after the closing mark ("…”. ……", "…”!"), or a paragraph of speech that never closes. Only one quote, so
-  // "Hag" was … stays narration.
-  const q = t.match(/^["“]([^"“”]+?)\s*(?:["”“][.,!?…~\s]*)?$/);
-  if (q && /[\p{L}\p{N}]/u.test(q[1])) return { type: 'dialogue', speaker: null, text: q[1].trim() };
+  // after the closing mark ("…”. ……", "…”!"), a quote inside it ("…"word”.), or a paragraph of speech that never
+  // closes. A mark closing a quote before words (“Hag” was …, "…," he said) leaves the paragraph as narration.
+  // Also a single opening quote closed with a double one ('…”), and speech whose opening mark was lost (…”.).
+  const q = t.match(/^["“]([\s\S]+?)\s*(?:["”“][.,!?…~\s]*)?$/) || t.match(/^['‘]([^"“”]+?)\s*["”][.,!?…~\s]*$/)
+    || (!BARE_LABEL.test(t) && t.match(/^()([^"“”'‘’]+?)\s*["”][.,!?…~\s]*$/)?.slice(1));
+  if (q && /[\p{L}\p{N}]/u.test(q[1]) && !closedBeforeWords(q[1])) return { type: 'dialogue', speaker: null, text: q[1].trim() };
   return { type: 'narration', text: t };
 }
 
@@ -299,6 +317,10 @@ function relabel(segs) {
     const prev = out.at(-1), alone = prev?.type === 'narration' && prev.text.match(BARE_LABEL);
     if (s.type === 'dialogue' && !s.speaker && alone && !alone[2] && !NOT_A_NAME.test(alone[1]) && !NOT_A_SPEAKER.test(alone[1])) {
       out.pop(); out.push({ ...s, speaker: alone[1] }); continue;
+    }
+    // A line broken in two (the PDFs: "Otto: “…made it go" / "reasonably well.”"): the lowercase rest is still theirs.
+    if (s.type === 'dialogue' && !s.speaker && prev?.type === 'dialogue' && prev.speaker && /^\p{Ll}/u.test(s.text)) {
+      out.push({ ...s, speaker: prev.speaker }); continue;
     }
     out.push(s);
   }

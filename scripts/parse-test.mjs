@@ -121,8 +121,20 @@ test('unlabeled speech with mixed or lost quote marks', () => {
   said('“Over here.“', null, 'Over here.');
   said('"Over here”!', null, 'Over here');
   said('"Over here.”. ......', null, 'Over here.');
+  said('"I heard "Over here” from him.”.', null, 'I heard "Over here” from him.');
+  said('“Over “there” and “here”.', null, 'Over “there” and “here');
+  said('"Over here", \'and there”.', null, 'Over here", \'and there');
   narration('"Hag" was what they called her.');
+  narration('“Hag” was what they called her.');
+  said("'Over here.”", null, 'Over here.');
+  said('Over here.”.', null, 'Over here.');
+  said('"Over here -- "and there”.', null, 'Over here -- "and there');
+  narration("'Tis the season, and the “Hag” came.");
+  narration('"Go." Kiri stood up. "Now.”');
   narration('“Over here,” said Kiri.');
   narration('"Over here," said Kiri, "and there.”');
   narration('Kiri said, "Over here.”');
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  assert.deepEqual(rows(['Lio: “It went', 'reasonably well.”', 'Then it rained.”']),
+    [['dialogue', 'Lio', 'It went'], ['dialogue', 'Lio', 'reasonably well.'], ['dialogue', null, 'Then it rained.']]);
 });

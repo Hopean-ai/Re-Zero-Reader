@@ -240,7 +240,8 @@ Speaker labels the parser reads besides `Name: [text]`: `Name: 「text」` / `�
 under another's name (`“Name”: [text]`), a missing colon (`Name “text”`), `Name: <text>` (Arc 4), speech opened with
 `”`, `‘` or `'`, a known speaker's line whose opening bracket was lost, and a label alone on its line with the speech
 on the next. Unlabeled speech counts as a line even with its quote marks mixed or lost (`"…”`, `“…”.`, or a paragraph
-that opens a quote and never closes it: Arc 3's Google Docs chapters). A paragraph that runs several speakers' lines together is split into one line each: an interruption
+that opens a quote and never closes it, or one that ends in a closing mark whose opener was lost: Arc 3's Google Docs
+chapters); the lowercase rest of a labeled line broken in two (Arc 4 PDFs) keeps its speaker. A paragraph that runs several speakers' lines together is split into one line each: an interruption
 inside the first line (`A: [Spell―― B: [Counter!]]`, or `A: [Ahhh B: [Now.] Ahhh]` where A picks up again after B),
 `A: […] / B & C: […]`, `A: “…” B: “…”`, and narration ending in a whole labeled line. A paragraph that closes a
 speaker's still-open `[` (even after a scene break) continues that speaker's line. Translator's notes in the story (`[T/N: …]`,

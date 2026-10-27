@@ -21,7 +21,7 @@ const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
 const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
 const TOC_TTL = 6 * 3600;          // 6 hours
 const CHAPTER_TTL = 7 * 24 * 3600; // 7 days (chapters are occasionally revised)
-const DEFAULT_PARSER_VERSION = '5';
+const DEFAULT_PARSER_VERSION = '6';
 
 import { handleAudio } from './audio.js';
 import { handleSpeakers } from './speakers.js';
