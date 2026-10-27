@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-26.1';
+export const APP_VERSION = '2026-10-27.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -380,6 +380,7 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   else if (elByPos[pos]) scrollToLine(elByPos[pos]);
   if (autoplay || wasPlaying) reader.play(items[pos]?.silent ? pos + 1 : pos);
   markTocCurrent();
+  if (/^mtl--/.test(chapter.nextId ?? '')) prefetchNext(); // translating takes a while: start it now, not at 70%
   setTimeout(() => sync.flush(), 1500); // chapter changes sync promptly
 }
 
@@ -390,7 +391,7 @@ function onChapterEnd() {
 
 // ---------- machine-translated chapters ----------
 // Chapters with no English translation are machine-translated from the Japanese web novel on the
-// server, a part at a time. Opening one (or reaching 70% of the chapter before it) starts the job;
+// server, a part at a time. Opening one (or the chapter before it) starts the job;
 // the reader shows progress and starts playing when it's ready if playback was on.
 const mtlJobs = new Map();                   // id → running translation
 const mtlFailed = new Map();                 // id → time of the last failure (no automatic retry for 10 min)

@@ -107,7 +107,7 @@ their title line, inline `(T/N: …)` notes, link lines and "Previous Contents N
 
 Main-story chapters that no English translation covers (as of Oct 2026: Arc 3 ch. 54–84 plus the Arc 3 fragment
 "Natsuki Rem" and extra "King", and Arc 10 ch. 27–37 plus the interlude "Siblings") appear in the chapter list with
-an **MTL** badge. Opening one, or reaching 70% of the chapter before it, has the server translate it from the
+an **MTL** badge. Opening one, or opening the chapter before it, has the server translate it from the
 Japanese web novel ([ncode.syosetu.com/n2267be](https://ncode.syosetu.com/n2267be/)) with Claude Sonnet 5.5
 (`claude-sonnet-5-5`), following the Witch Cult Translations style guide. The result is stored, so each chapter is
 translated once and every device reads the same text. When a translator publishes the chapter, the reading list
