@@ -199,7 +199,7 @@ export function classifyBlock(text) {
   // closes. A mark closing a quote before words (“Hag” was …, "…," he said) leaves the paragraph as narration.
   // Also a single opening quote closed with a double one ('…”), and speech whose opening mark was lost (…”.).
   const q = t.match(/^["“]([\s\S]+?)\s*(?:["”“][.,!?…~\s]*)?$/) || t.match(/^['‘]([^"“”]+?)\s*["”][.,!?…~\s]*$/)
-    || (!BARE_LABEL.test(t) && t.match(/^()([^"“”'‘’]+?)\s*["”][.,!?…~\s]*$/)?.slice(1));
+    || (!BARE_LABEL.test(t) && t.match(/^()([^"“”]+?)\s*["”][.,!?…~\s]*$/)?.slice(1));
   if (q && /[\p{L}\p{N}]/u.test(q[1]) && !closedBeforeWords(q[1])) return { type: 'dialogue', speaker: null, text: q[1].trim() };
   return { type: 'narration', text: t };
 }
