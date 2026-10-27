@@ -16,8 +16,9 @@ export const STANDOUT = ['Subaru', 'Emilia', 'Rem', 'Beatrice'];
 const LOOKAHEAD = 3;
 // Silence put in front of every freshly started slice. Browsers can drop the first moments of a new source
 // while output (and the pitch-preserving time-stretch at non-1× speeds) warms up, which clipped the first
-// words of the line; with a lead-in they drop silence instead.
-const LEAD = 0.6;
+// words of the line; with a lead-in they drop silence instead. Left out at 2× and faster, where the pause
+// stands out more than a clipped start.
+const LEAD = 0.6, NO_LEAD_RATE = 2;
 const OFFSETS = [0, 2, -2, 4, -3, 1, -1, 5, -4, 3]; // semitones
 
 const silentUrl = (() => { let u; return () => u ??= URL.createObjectURL(new Blob([silence(MOCK_FORMAT, 0.25).bytes], { type: 'audio/mpeg' })); })();
@@ -248,7 +249,8 @@ export class CloudPlayer {
     const a = this.audio;
     const line = seekI == null ? null : info.lines.find(l => l.i === seekI);
     const byte = line?.byte ?? 0;
-    const key = `${job.id}/${k}@${line ? line.i : "start"}`;
+    const leadIn = this._rate >= NO_LEAD_RATE ? 0 : LEAD;
+    const key = `${job.id}/${k}@${line ? line.i : "start"}+${leadIn}`;
     this.switching = true; this.internalAt = Date.now();
     try {
       if (a.dataset.key !== key || a.ended || !a.src) {
@@ -256,13 +258,13 @@ export class CloudPlayer {
         // Mixed parts are PCM: a WAV header plus the samples from the line onward.
         let blob, lead = 0;
         if (url.pcm) {
-          const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from), pad = new Uint8Array(Math.round(LEAD * url.rate) * 2);
+          const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from), pad = new Uint8Array(Math.round(leadIn * url.rate) * 2);
           lead = pad.length / 2 / url.rate;
           blob = new Blob([wavHeader(pad.length + rest.size, url.rate), pad, rest], { type: 'audio/wav' });
         } else {
           // Silent frames in the part's own format (read from the slice's first frame header).
           const raw = new Uint8Array(await url.slice(byte, byte + 4).arrayBuffer()), fmt = parseHeader(raw, 0);
-          const pad = silence(fmt && { ...fmt, raw }, LEAD);
+          const pad = leadIn ? silence(fmt && { ...fmt, raw }, leadIn) : { bytes: new Uint8Array(0), duration: 0 };
           lead = pad.duration;
           blob = new Blob([pad.bytes, byte ? url.slice(byte, url.size) : url], { type: 'audio/mpeg' });
         }
