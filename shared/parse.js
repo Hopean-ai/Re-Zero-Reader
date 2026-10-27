@@ -178,9 +178,10 @@ export function classifyBlock(text) {
   if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2) {
     return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
   }
-  // Double-quoted speech with the marks mixed or lost (Arc 3's Google Docs chapters): "…”, “…", “…”. after the
-  // closing mark, or a paragraph of speech that never closes. Only one quote, so "Hag" was … stays narration.
-  const q = t.match(/^["“]([^"“”]+?)\s*(?:["”][.,]*)?$/);
+  // Double-quoted speech with the marks mixed or lost (Arc 3's Google Docs chapters): "…”, “…", “…“, punctuation
+  // after the closing mark ("…”. ……", "…”!"), or a paragraph of speech that never closes. Only one quote, so
+  // "Hag" was … stays narration.
+  const q = t.match(/^["“]([^"“”]+?)\s*(?:["”“][.,!?…~\s]*)?$/);
   if (q && /[\p{L}\p{N}]/u.test(q[1])) return { type: 'dialogue', speaker: null, text: q[1].trim() };
   return { type: 'narration', text: t };
 }

@@ -118,6 +118,9 @@ test('unlabeled speech with mixed or lost quote marks', () => {
   said('“Over here.”.', null, 'Over here.');
   said('"Over here, ......', null, 'Over here, ......');
   said('"Over here ”', null, 'Over here');
+  said('“Over here.“', null, 'Over here.');
+  said('"Over here”!', null, 'Over here');
+  said('"Over here.”. ......', null, 'Over here.');
   narration('"Hag" was what they called her.');
   narration('“Over here,” said Kiri.');
   narration('"Over here," said Kiri, "and there.”');
