@@ -111,3 +111,15 @@ test("translator's notes are not read out", () => {
   assert.deepEqual(rows(['Kiri: [Tanma!] [T/N: time-out]']), [['dialogue', 'Kiri', 'Tanma!']]);
   assert.deepEqual(rows(['The TN: label on the box.']).length, 1);   // not a note: doesn't start the line or a bracket
 });
+
+test('unlabeled speech with mixed or lost quote marks', () => {
+  said('"Over here.”', null, 'Over here.');
+  said('“Over here."', null, 'Over here.');
+  said('“Over here.”.', null, 'Over here.');
+  said('"Over here, ......', null, 'Over here, ......');
+  said('"Over here ”', null, 'Over here');
+  narration('"Hag" was what they called her.');
+  narration('“Over here,” said Kiri.');
+  narration('"Over here," said Kiri, "and there.”');
+  narration('Kiri said, "Over here.”');
+});
