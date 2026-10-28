@@ -89,6 +89,8 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 .toc a:hover { background: var(--panel); }
 .toc a.cur { background: var(--now); font-weight: 600; }
 .toc a small { color: var(--muted); margin-left: .35rem; }
+.toc a small.src { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--line); vertical-align: 1px; white-space: nowrap; }
+.toc a small.src-mtl { color: var(--accent); border-color: var(--accent); }
 
 /* Cast / pronunciation / settings rows */
 .group-title { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 1.25rem 0 .5rem; }

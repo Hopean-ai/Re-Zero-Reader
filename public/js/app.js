@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-28.2';
+export const APP_VERSION = '2026-10-28.3';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -503,9 +503,26 @@ function renderToc() {
   for (const c of toc.chapters) (arcs[c.arc] ??= []).push(c);
   $('#tocList').innerHTML = Object.entries(arcs).map(([a, list]) => `
     <details data-arc="${a}"><summary>Arc ${a}<span>${list.length}</span></summary>
-    ${list.map(c => `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.kind === 'mtl' ? '<small title="Machine translation from the Japanese web novel">MTL</small>' : c.host !== 'witchculttranslation.com' ? `<small>${esc(c.host.split('.')[0])}</small>` : ''}</a>`).join('')}
+    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}</a>`; }).join('')}
     </details>`).join('');
   markTocCurrent();
+}
+// Where a chapter's text comes from, for its badge in the chapter list. Witch Cult's own web pages get none.
+const SOURCES = {
+  'docs.google.com': ['Google Docs', 'Fan translation published as a Google Doc (linked from Eminent Translations)'],
+  'sites.google.com': ['Moonblue', 'Moonblue Translations (Google Sites)'],
+  'eminenttranslations.com': ['Eminent', 'Eminent Translations'],
+  'kagurojp.wordpress.com': ['Kaguro', 'Kaguro’s translation (WordPress)'],
+  'remonwater.wordpress.com': ['Remonwater', 'Remonwater’s translation (WordPress)'],
+  'pandemoniumtranslations.com': ['Pandemonium', 'Pandemonium Translations'],
+  'translationchicken.com': ['Translation Chicken', 'Translation Chicken'],
+};
+function sourceLabel(c) {
+  if (c.kind === 'mtl') return { label: 'Machine translation', title: 'Machine-translated from the Japanese web novel: no English translation yet', tone: 'mtl' };
+  if (c.kind === 'pdf') return { label: 'Witch Cult PDF', title: 'Witch Cult Translations, from their PDF release', tone: 'pdf' };
+  if (c.host === 'witchculttranslation.com') return null;
+  const [label, title] = SOURCES[c.host] ?? [c.host.replace(/^www\./, '').split('.')[0], c.host];
+  return { label, title, tone: 'other' };
 }
 function markTocCurrent() {
   if (!chapter) return;
@@ -877,7 +894,7 @@ function renderSettings() {
 }
 async function renderMtlBox() {
   const box = $('#mtlBox'); if (!box) return;
-  box.innerHTML = `<p class="note">Chapters marked MTL in the chapter list have no English translation yet. When you reach one, it's machine-translated from the Japanese web novel (DeepL, with names and terms from the Witch Cult Translations style guide and speaker labels by Claude) and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
+  box.innerHTML = `<p class="note">Chapters marked “Machine translation” in the chapter list have no English translation yet. When you reach one, it's machine-translated from the Japanese web novel (DeepL, with names and terms from the Witch Cult Translations style guide and speaker labels by Claude) and kept for your own devices only: like cloud voices, it needs cloud voice access (the owner's sync code). When a translator publishes the chapter, the reader switches to their translation.${sync.enabled ? '' : ' Turn on sync to use it.'}</p><p class="note" id="mtlUse"></p>`;
   if (!sync.enabled) return;
   try {
     const j = await getJSON(`${API}/mtl/status`, { 'x-sync-code': sync.code });
