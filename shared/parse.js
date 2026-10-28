@@ -237,8 +237,36 @@ const opensAt = t => t.match(LABEL_START)?.[0].length ?? -1;
 // The line's own bracket or quote has closed: "Pfff.”" in “Pfff.” Emilia: “…”.
 const closes = t => Object.entries(CLOSERS).some(([o, c]) => o !== c && t.split(c).length > t.split(o).length);
 
+// Speech that is a run of quotes (“Eek!?” “Whoa!?”, its outer marks already gone: Eek!?” “Whoa!?): one piece per
+// quote, cut where a quote closes and the next opens. Quotes inside a piece (“there”) are left alone; pieces in a row
+// with no words (“――――” “――――”) stay one line.
+function splitQuotes(t) {
+  const pieces = [];
+  let depth = 0, from = 0;
+  for (let k = 0; k < t.length; k++) {
+    const ch = t[k];
+    const opens = ch === '“' || (ch === '"' && (k === 0 || /[\s(―—-]/.test(t[k - 1])) && /\S/.test(t[k + 1] ?? ''));
+    if (opens) depth++;
+    else if (ch === '”' || ch === '"') {
+      if (depth) { depth--; continue; }
+      const next = t.slice(k + 1).match(/^\s+["“](?=\S)/);
+      if (!next) continue;
+      pieces.push(t.slice(from, k).trim());
+      from = k + 1 + next[0].length;
+      k = from - 1;
+    }
+  }
+  pieces.push(t.slice(from).trim());
+  const words = p => /[\p{L}\p{N}]/u.test(p);
+  return pieces.filter(Boolean).reduce((out, p) => {
+    if (out.length && !words(p) && !words(out.at(-1))) out[out.length - 1] += ' ' + p;
+    else out.push(p);
+    return out;
+  }, []);
+}
+
 // One segment per speaker when a paragraph runs several lines together (NEXT_LABEL, NESTED_LABEL,
-// LABEL_AFTER_NARRATION).
+// LABEL_AFTER_NARRATION), and one per quote in a run of quotes.
 function splitRunTogether(s) {
   if (s.type === 'narration') {
     for (const m of s.text.matchAll(LABEL_AFTER_NARRATION)) {
@@ -248,7 +276,10 @@ function splitRunTogether(s) {
     }
     return [s];
   }
-  if (s.type !== 'dialogue' || !s.speaker) return [s];
+  if (s.type !== 'dialogue') return [s];
+  const quotes = splitQuotes(s.text);
+  if (quotes.length > 1) return quotes.flatMap(text => splitRunTogether({ ...s, text }));
+  if (!s.speaker) return [s];
   const t = s.text, start = m => m.index + m[0].length;
   const nested = [...t.matchAll(NESTED_LABEL)].filter(m => spanEnd(t, start(m) + opensAt(t.slice(start(m)))) !== -1);
   const cuts = [...t.matchAll(NEXT_LABEL), ...nested].filter(m => !NOT_A_NAME.test(m[1]) && !NOT_A_SPEAKER.test(m[1]))

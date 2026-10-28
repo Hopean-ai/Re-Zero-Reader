@@ -144,8 +144,17 @@ test('unlabeled speech with mixed or lost quote marks', () => {
   narration('Kiri said, "Over here.”');
   narration('“Eek!?” “Whoa!?” Cries rang out as the two fell.');
   narration('"Eek!?" "Whoa!?" Cries rang out as the “Hag” fell――');
-  said('“Eek!?” “Whoa!?”', null, 'Eek!?” “Whoa!?');
   const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
   assert.deepEqual(rows(['Lio: “It went', 'reasonably well.”', 'Then it rained.”']),
     [['dialogue', 'Lio', 'It went'], ['dialogue', 'Lio', 'reasonably well.'], ['dialogue', null, 'Then it rained.']]);
+});
+
+test('a run of quotes: one line per quote', () => {
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  assert.deepEqual(rows(['“Eek!?” “Whoa!?”']), [['dialogue', null, 'Eek!?'], ['dialogue', null, 'Whoa!?']]);
+  assert.deepEqual(rows(['"Eek!?" "Whoa!?" "Huh?"']), [['dialogue', null, 'Eek!?'], ['dialogue', null, 'Whoa!?'], ['dialogue', null, 'Huh?']]);
+  assert.deepEqual(rows(['Kiri: “Over here.” “And “there”, too.”']), [['dialogue', 'Kiri', 'Over here.'], ['dialogue', 'Kiri', 'And “there”, too.']]);
+  said('“Over “there” and “here”.', null, 'Over “there” and “here');
+  assert.deepEqual(rows(['“――――” “――――” “Huh?”']), [['dialogue', null, '―――― ――――'], ['dialogue', null, 'Huh?']]);
+  narration('“Eek!?” “Whoa!?” Cries rang out as the two fell.');
 });
