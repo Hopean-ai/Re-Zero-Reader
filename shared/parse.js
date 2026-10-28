@@ -166,8 +166,9 @@ export function cleanText(t) {
 
 // Does the opening quote close partway, with words after it (“Hag” was …, "…," he said)? Quotes opened inside it
 // ("I heard "no” from him.”) are skipped; a straight " opens a quote after a space and closes one after a word.
+// Also when another quote follows it and words come after that one (“Eek!?” “Whoa!?” Cries rang out.).
 function closedBeforeWords(body) {
-  let depth = 0;
+  let depth = 0, quoteAfter = false;
   for (let k = 0; k < body.length; k++) {
     const ch = body[k];
     const opens = ch === '“' || (ch === '"' && (k === 0 || /[\s(―—-]/.test(body[k - 1])) && /\S/.test(body[k + 1] ?? ''));
@@ -175,7 +176,8 @@ function closedBeforeWords(body) {
     else if (ch === '”' || ch === '"') {
       if (depth) depth--;
       else if (/^[.,!?…~―—-]*\s+[\p{L}\p{N}]/u.test(body.slice(k + 1))) return true;
-    }
+      else if (/^[.,!?…~―—-]*\s+["“]/.test(body.slice(k + 1))) quoteAfter = true;
+    } else if (quoteAfter && !depth && /[\p{L}\p{N}]/u.test(ch)) return true;
   }
   return false;
 }
