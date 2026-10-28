@@ -1,7 +1,7 @@
 // Service worker: app shell offline + previously opened chapters readable offline.
 const SHELL = 'rzr-shell-v20';
 const DATA = 'rzr-data-v1';
-const SHELL_FILES = ['./', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest', 'js/app.js', 'js/speech.js', 'js/text.js', 'js/voices.js', 'js/store.js', 'js/sync.js', 'js/cloud.js', 'js/presets.js', 'js/mp3.js', 'casting.html', 'js/casting.js', 'js/casting-core.js', 'icons/icon.svg', 'icons/icon-192.png'];
+const SHELL_FILES = ['./', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest', 'js/app.js', 'js/speech.js', 'js/text.js', 'js/voices.js', 'js/store.js', 'js/sync.js', 'js/cloud.js', 'js/presets.js', 'js/mp3.js', 'casting.html', 'js/casting.js', 'js/casting-core.js', 'js/speaker-colors.js', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(SHELL_FILES.map(f => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

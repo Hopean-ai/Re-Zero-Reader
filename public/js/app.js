@@ -4,15 +4,14 @@ import { compileRules, applyRules, speakable, chunk, DEFAULT_RULES } from './tex
 import * as store from './store.js';
 import { Sync, newCode, normalizeCode, deviceName } from './sync.js';
 import { PRESET_CAST } from './presets.js';
+import { speakerColor } from './speaker-colors.js';
 import { CloudPlayer, cloudAutoCast, cloudRoleDefaults, voiceType, supportsPitch, TYPE_LABEL } from './cloud.js';
 
 const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
-const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-28.7';
+export const APP_VERSION = '2026-10-28.8';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -571,11 +570,25 @@ function renderCast() {
     ${castRow('role:unknown', '“???” and unnamed voices', role('unknown'))}
     <div class="group-title">In this chapter</div>
     ${here.length ? here.map(([n, k]) => castRow(n, n, settings.cast[n], k, speakerColor(n))).join('') : '<p class="note">No named speakers in this chapter (Arcs 1–3 aren\'t speaker-labeled).</p>'}
-    ${others.length ? `<details><summary class="group-title" style="cursor:pointer">Other characters (${others.length})</summary>${others.map(n => castRow(n, n, settings.cast[n], 0, speakerColor(n))).join('')}</details>` : ''}
+    ${others.length ? `<details><summary class="group-title" style="cursor:pointer">Other characters (${others.length})</summary>${otherList(others, n => castRow(n, n, settings.cast[n], 0, speakerColor(n)))}</details>` : ''}
     <div class="flex"><button class="small" id="resetCast">Reset all to automatic</button></div>
     <p class="note">Names listed as "also" are other names the text uses for that character; they share its voice. Set them under Cloud voices (they sync).</p>
     <p class="note">On iPhone, better voices are free: Settings → Accessibility → Spoken Content → Voices → English, then download "Enhanced" or "Premium" voices. Restart the app afterward.</p>`;
 }
+// "Other characters" lists get a search box: matches a name or any of its aliases. The text is kept across re-renders.
+let otherQuery = '';
+const otherMatch = (n, q) => [n, ...(settings.cloud.cast[n]?.aliases ?? [])].some(a => a.toLowerCase().includes(q));
+function otherList(names, row) {
+  const q = otherQuery.trim().toLowerCase();
+  return `<input type="search" class="other-search" placeholder="Search characters…" value="${esc(otherQuery)}" autocomplete="off" spellcheck="false">
+    <div class="others">${names.map(n => otherMatch(n, q) ? row(n) : row(n).replace('<div class="row"', '<div hidden class="row"')).join('')}</div>`;
+}
+document.addEventListener('input', e => {
+  if (!e.target.classList?.contains('other-search')) return;
+  otherQuery = e.target.value;
+  const q = otherQuery.trim().toLowerCase();
+  e.target.nextElementSibling.querySelectorAll(':scope > .row').forEach(r => { r.hidden = !otherMatch(r.dataset.key, q); });
+});
 function profRef(key) {
   if (key.startsWith('role:')) { const r = key.slice(5); settings.roles[r] ??= { ...role(r) }; return settings.roles[r]; }
   return settings.cast[key];
@@ -681,7 +694,7 @@ async function renderCloud() {
       : `<p class="note">${here.length ? 'No one in this chapter is in the cast yet.' : 'No named speakers in this chapter.'}</p>`)}
     ${autoHere.length ? cloudSection('auto', `Auto-cast in this chapter (${autoHere.length})`, `<p class="note">Not in the cast yet: these voices were picked automatically and are kept on this device only. Changes you make here stay on this device too; add a character to the cast to sync it to your other devices.</p>`
       + autoHere.map(([n, k]) => cloudRow(n, n, settings.cloudAuto[n], k, speakerColor(n))).join('')) : ''}
-    ${others.length ? cloudSection('others', `Other characters (${others.length})`, others.map(n => cloudRow(n, n, settings.cloud.cast[n], 0, speakerColor(n))).join('')) : ''}
+    ${others.length ? cloudSection('others', `Other characters (${others.length})`, otherList(others, n => cloudRow(n, n, settings.cloud.cast[n], 0, speakerColor(n)))) : ''}
     <datalist id="speakerNames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
     <p class="note">"Also called" lists other names the text uses for a character (Abel for Vincent, Felis for Ferris). Their lines use this character's voice, so there's one profile to tune. Adding a name that has its own voice merges it here.</p>
     <div class="flex"><a class="small" href="casting.html" style="text-decoration:none;color:inherit">Cast every speaker…</a></div>

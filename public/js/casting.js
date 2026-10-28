@@ -8,13 +8,12 @@
 // background (retried until it goes through; ops replayed on a newer server copy instead of overwriting it).
 
 import * as core from './casting-core.js';
+import { speakerColor as color } from './speaker-colors.js'; // same colours as the reader
 import { compileRules, applyRules, speakable, DEFAULT_RULES } from './text.js';
 
 const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
-const color = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;   // same colours as the reader
 const fmt = n => n.toLocaleString('en-US');
 const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : fmt(n);
 const plural = (n, w) => `${fmt(n)} ${w}${n === 1 ? '' : 's'}`;
