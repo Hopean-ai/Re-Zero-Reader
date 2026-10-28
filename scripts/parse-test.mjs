@@ -112,6 +112,13 @@ test("translator's notes are not read out", () => {
   assert.deepEqual(rows(['The TN: label on the box.']).length, 1);   // not a note: doesn't start the line or a bracket
 });
 
+test('labeled speech with mixed quote marks', () => {
+  said('Kiri: "Over here.”', 'Kiri', 'Over here.');
+  said('Kiri: “Over here."', 'Kiri', 'Over here.');
+  said('Kiri: “Over here.“', 'Kiri', 'Over here.');
+  said('Kiri: "They call her “Hag”', 'Kiri', 'They call her “Hag”');
+});
+
 test('unlabeled speech with mixed or lost quote marks', () => {
   said('"Over here.”', null, 'Over here.');
   said('“Over here."', null, 'Over here.');

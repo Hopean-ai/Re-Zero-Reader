@@ -144,10 +144,19 @@ export function cleanLabel(label) {
 // Speech whose opening mark was lost: drop the closing one too (and *emphasis* around the whole line).
 const unwrapBare = t => { t = t.trim(); return /^\*[^*]+\*$/.test(t) ? t.slice(1, -1).trim() : t.replace(/[”"\]」>＞]$/, '').trim(); };
 
+// A double-quoted line closed with the other kind of mark ("…”, “…", “…“: Arc 3's moonblue chapters): a mark left
+// unmatched at the end is the line's own closer. A quote inside the line ("…called “Hag”") is matched and stays.
+function dropStrayQuote(t) {
+  const n = ch => t.split(ch).length - 1, c = t.at(-1);
+  const stray = c === '"' ? n('"') % 2 : c === '”' ? n('”') > n('“') : c === '“' && n('“') > n('”');
+  return stray ? t.slice(0, -1).trim() : t;
+}
+
 function unwrap(opener, body) {
   const closer = CLOSERS[opener];
   body = body.trim();
   if (body.endsWith(closer)) body = body.slice(0, -closer.length);
+  else if (closer === '”' || closer === '"') body = dropStrayQuote(body);
   return body.trim();
 }
 
