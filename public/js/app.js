@@ -12,7 +12,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const hue = name => { let h = 0; for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
 const speakerColor = name => `hsl(${hue(name)} 50% var(--spk-l, 62%))`;
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-28.3';
+export const APP_VERSION = '2026-10-28.4';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -507,7 +507,7 @@ function renderToc() {
     </details>`).join('');
   markTocCurrent();
 }
-// Where a chapter's text comes from, for its badge in the chapter list. Witch Cult's own web pages get none.
+// Where a chapter's text comes from, for its badge in the chapter list.
 const SOURCES = {
   'docs.google.com': ['Google Docs', 'Fan translation published as a Google Doc (linked from Eminent Translations)'],
   'sites.google.com': ['Moonblue', 'Moonblue Translations (Google Sites)'],
@@ -520,7 +520,7 @@ const SOURCES = {
 function sourceLabel(c) {
   if (c.kind === 'mtl') return { label: 'Machine translation', title: 'Machine-translated from the Japanese web novel: no English translation yet', tone: 'mtl' };
   if (c.kind === 'pdf') return { label: 'Witch Cult PDF', title: 'Witch Cult Translations, from their PDF release', tone: 'pdf' };
-  if (c.host === 'witchculttranslation.com') return null;
+  if (c.host === 'witchculttranslation.com') return { label: 'Witch Cult', title: 'Witch Cult Translations', tone: 'wct' };
   const [label, title] = SOURCES[c.host] ?? [c.host.replace(/^www\./, '').split('.')[0], c.host];
   return { label, title, tone: 'other' };
 }
