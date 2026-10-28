@@ -68,7 +68,7 @@ body.playing .play .i-pause { display: block; stroke-width: 3; }
 
 /* Sheets */
 dialog.sheet { border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 40rem; max-height: 88dvh; border-radius: 16px 16px 0 0;
-  background: var(--bg); color: var(--text); box-shadow: 0 -10px 40px rgba(0,0,0,.4); display: none; flex-direction: column; }
+  background: var(--bg); color: var(--text); box-shadow: 0 -10px 40px rgba(0,0,0,.4); display: none; flex-direction: column; overflow-x: hidden; }
 dialog.sheet[open] { display: flex; }
 dialog::backdrop { background: rgba(0,0,0,.5); }
 @media (min-width: 760px) { dialog.sheet { margin: auto; border-radius: 16px; max-height: 80vh; } }
@@ -85,11 +85,13 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 .toc summary { padding: .8rem 0; font-weight: 600; color: var(--accent); cursor: pointer; list-style: none; display: flex; justify-content: space-between; }
 .toc summary::-webkit-details-marker { display: none; }
 .toc summary span { color: var(--muted); font-weight: normal; font-size: 13px; }
-.toc a { display: block; padding: .55rem .5rem; border-radius: 8px; color: var(--text); text-decoration: none; font-size: 15px; }
+/* The list only ever scrolls up and down (iPhone let it pan sideways). */
+.sheet .toc { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.toc a { overflow-wrap: anywhere; display: block; padding: .55rem .5rem; border-radius: 8px; color: var(--text); text-decoration: none; font-size: 15px; }
 .toc a:hover { background: var(--panel); }
 .toc a.cur { background: var(--now); font-weight: 600; }
 .toc a small { color: var(--muted); margin-left: .35rem; }
-.toc a small.src { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--line); vertical-align: 1px; white-space: nowrap; }
+.toc a small.src { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--line); vertical-align: middle; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
 .toc a small.src-mtl { color: var(--accent); border-color: var(--accent); }
 
 /* Cast / pronunciation / settings rows */
