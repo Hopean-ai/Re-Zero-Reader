@@ -158,3 +158,14 @@ test('a run of quotes: one line per quote', () => {
   assert.deepEqual(rows(['“――――” “――――” “Huh?”']), [['dialogue', null, '―――― ――――'], ['dialogue', null, 'Huh?']]);
   narration('“Eek!?” “Whoa!?” Cries rang out as the two fell.');
 });
+
+test('«» around a whole paragraph is speech; «» around terms stays narration', () => {
+  said('«I will say it again.»', null, 'I will say it again.');
+  said('«What are you doing, to my daughter――both of you?»', null, 'What are you doing, to my daughter――both of you?');
+  said('«――You are «Slothful», Kiri.»', null, '――You are «Slothful», Kiri.');
+  narration('«Pain» and «Death» and «Fear», things anyone would avoid.');
+  narration('That was his «Pride» and his «Respect»');
+  narration('«Pride» was what drove him, more than «Respect»');
+  narration('He used the «Witch’s Curse» to his advantage.');
+  said('Kiri: [You ARE «Slothful»!]', 'Kiri', 'You ARE «Slothful»!');
+});

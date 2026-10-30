@@ -96,7 +96,7 @@ export function trimBoilerplate(blocks) {
 
 // ---------- dialogue classification ----------
 
-const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"' };
+const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"', '«': '»' };
 // "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”". WCT quotes the label for someone speaking under another's
 // name or in another's body ("“Anastasia”: [text]"); the quotes stay in the speaker name, which keeps them apart.
 // A few labels close with the opening quote ("“Subaru“"); cleanLabel straightens those.
@@ -200,9 +200,11 @@ export function classifyBlock(text) {
   if (l && CLOSERS[l[2]] === l[4] && !NOT_A_NAME.test(l[1])) {
     return { type: 'dialogue', speaker: cleanLabel(l[1]), text: l[3].trim() };
   }
-  // Unlabeled speech that is the whole paragraph: [—!]  /  “...”  /  「...」
+  // Unlabeled speech that is the whole paragraph: [—!]  /  “...”  /  「...」  /  «...» (Puck's beast voice, Arc 3
+  // ch. 49–50). Elsewhere «» mark terms («Witch’s Curse»), so a « paragraph is speech only when its first « closes
+  // at the end: "«Pain» and «Death» and «Fear»" stays narration.
   const first = t[0];
-  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2) {
+  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2 && (first !== '«' || spanEnd(t, 0) === t.length - 1)) {
     return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
   }
   // Double-quoted speech with the marks mixed or lost (Arc 3's Google Docs chapters): "…”, “…", “…“, punctuation
