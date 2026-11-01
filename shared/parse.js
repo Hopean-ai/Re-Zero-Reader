@@ -19,6 +19,8 @@ export const ALLOWED_URL_PREFIXES = [
   'https://docs.google.com/document/d/10U5KepVcrrnOMJDhPyo7aUpIZD0oDO2qrsVammswFUg/',
   // Japanese original (machine-translated chapters): the novel's pages and the Narou API.
   'https://ncode.syosetu.com/n2267be/',
+  // Re:Zero Apocrypha (the author's side stories moved out of the main novel), for machine-translated side stories.
+  'https://ncode.syosetu.com/n9525ii/',
   'https://api.syosetu.com/novelapi/api/',
 ];
 

@@ -111,7 +111,10 @@ each is meant to be read after (Re:ZeroDB's "read after arc"), behind any machin
 `side: true` in the TOC and chapter JSON and get a "Side story" badge. Settings → Side stories (synced) can instead put
 them all in a "Side stories" section at the end of the chapter list; Previous / Next / auto-advance then run through the
 main story without them, and from one side story to the next (client-side, `neighborId` in `public/js/app.js`). Light-novel short stories and Ex volumes
-(paid, sold in English by Yen Press) are left out, as are side stories with no English translation yet.
+(paid, sold in English by Yen Press) are left out. Web side stories with no English translation (One Day I, the One Day
+II specials, Mimagau II, School Re:Zero 2–4, Iris and the Thorn King, and two Rem IF Ex stories from Re:Zero Apocrypha,
+syosetu n9525ii) are machine-translated like missing main-story chapters: `jp(…)` entries in `shared/side-stories.js`
+with `mtl--a<arc>-side-…` ids.
 
 ## Phase 6: machine translation of missing chapters
 

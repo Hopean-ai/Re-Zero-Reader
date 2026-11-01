@@ -358,6 +358,7 @@ function labelEstimate(cfg, src) {
 
 export function mtlHeading(entry, enTitle) {
   const info = entry.jp ?? {};
+  if (entry.side) return { title: entry.title, tocTitle: entry.title }; // side stories keep their curated title
   const kind = info.num != null ? `Chapter ${info.num}` : KIND_LABEL[info.piece] ?? 'Interlude';
   return { title: `Arc ${entry.arc}, ${kind} – “${enTitle}”`, tocTitle: `${kind}: ${enTitle}` };
 }
