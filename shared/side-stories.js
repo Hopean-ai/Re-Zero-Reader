@@ -2,17 +2,26 @@
 // translation. Hand-curated like extra-chapters.js: only links and titles live here, text is fetched from the
 // translator's page at read time. Each goes at the end of the arc it's meant to be read after (`arc`), behind any
 // machine-translated chapters, in the order listed here, and carries `side: true` so the reader can skip them
-// ("Skip side stories" in Settings).
+// (Settings → Side stories can also gather them in their own section).
+// `startAt`: text the story's first paragraph contains, for pages that open with translator's notes or credits.
 //
 // Placement follows Re:ZeroDB's "read after arc" (rezerodb.com/side_stories), or the translator's notes where it
 // has none. Left out: light-novel short stories and Ex volumes (paid books, sold in English by Yen Press), and
-// side stories with no English translation yet (Mimagau II, School Re:Zero 2-4, Iris and the Thorn King, One Day I,
-// the One Day II specials).
+// side stories with no English translation online (Mimagau II, School Re:Zero 2-4, Iris and the Thorn King, One Day I,
+// the One Day II specials, Apocrypha 1-2; the Re:IF light novel is left out too).
 
 export const SIDE_STORIES = [
+  // Martyr's Death: from Re:Zero Apocrypha (syosetu n9525ii), the author's "after Arc 3" wandoro story.
+  { id: 'side--martyrs-death', arc: 3, startAt: 'Nagatsuki-sensei’s note', title: 'Martyr’s Death', url: 'https://remonwater.wordpress.com/2016/12/09/death-of-the-martyr/' },
   { id: 'side--lust-if', arc: 3, title: 'IF: The Butterfly Dream (Lust)', url: 'https://www.eminenttranslations.com/reader/rezero-side-content/if-stories/lust-if-the-butterfly-dream' },
   { id: 'side--pride-if', arc: 3, title: 'IF: Erring Life in Another World from Zero (Pride)', url: 'https://pandemoniumtranslations.com/reader/rezero-starting-life-in-another-world/ex/rezero-ex-erring-life-in-another-world-from-zero' },
   { id: 'side--mimagau-if', arc: 3, title: 'IF: Mistaking Life in Another World from Zero (Mimagau)', url: 'https://www.eminenttranslations.com/reader/rezero-side-content/if-stories/re-mistaking-life-in-another-world-from-zero-i' },
+  // Re:Zero Apocrypha (syosetu n9525ii; Martyr's Death, its first story, is at the top of the list): the Natsuki family
+  // stories that follow the Rem IF. Parts 1-2 of those ("Oni and Happiness", "Fortune Roll Rhapsody") have no English translation online
+  // any more (their Google Docs were deleted).
+  { id: 'side--rem-if-ex-natsuki-rigel', arc: 3, startAt: 'Rem’s birthday and Setsubun', title: 'Rem IF Ex: Natsuki Rigel', url: 'https://docs.google.com/document/d/10U5KepVcrrnOMJDhPyo7aUpIZD0oDO2qrsVammswFUg/mobilebasic' },
+  { id: 'side--rem-if-ex-fish-head-tree', arc: 3, title: 'Rem IF Ex: Fortune Fish-Head Tree', url: 'https://remonwater.wordpress.com/2017/02/05/rem-if-ex-fortune-fish-head-tree/' },
+  { id: 'side--rem-if-ex-setsubun-hollow', arc: 3, startAt: 'Let’s get right into it', title: 'Rem IF Ex: Fortune Setsubun Hollow', url: 'https://remonwater.wordpress.com/2018/04/23/rezero-ex-fortune-setsubun-hollow/' },
   { id: 'side--greed-if', arc: 4, title: 'IF: Repeating Life in Another World from Zero (Greed)', url: 'https://witchculttranslation.com/2019/02/11/kasaneru-if-re-repeating-life-in-another-world-from-zero/' },
   { id: 'side--school-1', arc: 4, title: 'Re:Zero School! First Period', url: 'https://www.eminenttranslations.com/reader/rezero-side-content/if-stories/rezero-academy-first-period' },
   { id: 'side--wrath-if', arc: 5, title: 'IF: Drowning Life in Another World from Zero (Wrath)', url: 'https://pandemoniumtranslations.com/reader/rezero-starting-life-in-another-world/ex/re-zero-ex-drowning-life-in-another-world-from-zero' },

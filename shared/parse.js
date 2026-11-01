@@ -15,6 +15,8 @@ export const ALLOWED_URL_PREFIXES = [
   'https://docs.google.com/document/d/e/',
   'https://sites.google.com/view/moonbluetranslations/',
   'https://remonwater.wordpress.com/',
+  // Side story (shared/side-stories.js): Rem IF Ex "Natsuki Rigel", a Google Doc that isn't published to the web.
+  'https://docs.google.com/document/d/10U5KepVcrrnOMJDhPyo7aUpIZD0oDO2qrsVammswFUg/',
   // Japanese original (machine-translated chapters): the novel's pages and the Narou API.
   'https://ncode.syosetu.com/n2267be/',
   'https://api.syosetu.com/novelapi/api/',

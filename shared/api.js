@@ -56,7 +56,7 @@ async function upstream(url, accept = 'text/html', ua = UA, signal) {
   return r;
 }
 
-const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p4`; // p4: side stories added
+const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p5`; // p4: side stories added; p5: more side stories
 // Upstream text with two retries for network errors, 5xx, and 403/429 (syosetu sometimes turns away
 // requests from Cloudflare; the retries back off and identify as a regular browser).
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
@@ -223,7 +223,14 @@ export async function buildChapter(entry, env, origin, { fresh = false, waitUnti
     if (entry.kind === 'wp-wct' && got.title) title = got.title;
     modified = got.modified;
     let blocks = trimBoilerplate(htmlToBlocks(got.html));
-    if (CURATED_IDS.has(entry.id)) blocks = trimCuratedChapter(blocks);
+    // Side stories on remonwater / Google Docs need the same tidying (bracketed speakers, inline notes).
+    if (CURATED_IDS.has(entry.id) || (entry.side && /remonwater|docs\.google/.test(entry.host))) blocks = trimCuratedChapter(blocks);
+    if (entry.side) {
+      // Translator's preamble before `startAt`, and numbered footnotes ("1. [Nii Nii is …]") at the end.
+      const at = entry.startAt ? blocks.slice(0, 20).findIndex(b => b.text.includes(entry.startAt)) : -1;
+      if (at > 0) blocks = blocks.slice(at);
+      while (blocks.length && /^\d+\.\s*\[/.test(blocks.at(-1).text.trim())) blocks.pop();
+    }
     segments = blocksToSegments(blocks, { title: entry.title });
     // Multi-part posts (TranslationChicken): follow "Next Part N/M: <url>" and stitch parts together.
     for (let part = 0; part < 6; part++) {

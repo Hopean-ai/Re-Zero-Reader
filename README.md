@@ -106,7 +106,7 @@ their title line, inline `(T/N: …)` notes, link lines and "Previous Contents N
 ### Side stories
 
 The author's free web side stories that have an English translation (the IF routes, Re:Zero School! first period, Witch
-Cult's Twitter shorts; 11 as of Nov 2026) are hand-curated in `shared/side-stories.js` and placed at the end of the arc
+Cult's Twitter shorts, Re:Zero Apocrypha's Martyr's Death and three Rem IF Ex stories; 15 as of Nov 2026) are hand-curated in `shared/side-stories.js` and placed at the end of the arc
 each is meant to be read after (Re:ZeroDB's "read after arc"), behind any machine-translated chapters. They carry
 `side: true` in the TOC and chapter JSON and get a "Side story" badge. Settings → Side stories (synced) can instead put
 them all in a "Side stories" section at the end of the chapter list; Previous / Next / auto-advance then run through the
