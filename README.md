@@ -108,8 +108,9 @@ their title line, inline `(T/N: …)` notes, link lines and "Previous Contents N
 The author's free web side stories that have an English translation (the IF routes, Re:Zero School! first period, Witch
 Cult's Twitter shorts; 11 as of Nov 2026) are hand-curated in `shared/side-stories.js` and placed at the end of the arc
 each is meant to be read after (Re:ZeroDB's "read after arc"), behind any machine-translated chapters. They carry
-`side: true` in the TOC and chapter JSON, get a "Side story" badge, and Settings → "Skip side stories" (synced) hides
-them from the list and makes Previous / Next / auto-advance pass over them. Light-novel short stories and Ex volumes
+`side: true` in the TOC and chapter JSON and get a "Side story" badge. Settings → Side stories (synced) can instead put
+them all in a "Side stories" section at the end of the chapter list; Previous / Next / auto-advance then run through the
+main story without them, and from one side story to the next (client-side, `neighborId` in `public/js/app.js`). Light-novel short stories and Ex volumes
 (paid, sold in English by Yen Press) are left out, as are side stories with no English translation yet.
 
 ## Phase 6: machine translation of missing chapters

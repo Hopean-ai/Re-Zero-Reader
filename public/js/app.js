@@ -11,12 +11,12 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-01.1';
-const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'skipSide']; // synced; voices/theme/text size stay per-device
+export const APP_VERSION = '2026-11-01.2';
+const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
 const DEFAULTS = {
-  rate: 1, fontSize: 19, theme: 'dark', deviceSpeedTrim: 1, deviceCal2: {}, follow: true, autoAdvance: true, skipSide: false, announceTitle: true, wakeLock: true, lockResume: true,
+  rate: 1, fontSize: 19, theme: 'dark', deviceSpeedTrim: 1, deviceCal2: {}, follow: true, autoAdvance: true, sidePlace: 'arcs', announceTitle: true, wakeLock: true, lockResume: true,
   roles: { narrator: null, dialogue: null, unknown: null }, // {voiceURI, pitch, rate}
   cast: {},                                                // name → {voiceURI, pitch, rate, auto}
   engine: 'device',                                        // 'device' | 'cloud' (per device)
@@ -39,16 +39,18 @@ async function getJSON(url, headers) {
   return j;
 }
 // The sync code goes along so machine-translated chapters (owner-only) load; other chapters ignore it.
-// The chapter before/after `ch` in the reading list. With "Skip side stories" on, side stories are passed over
-// (the server's prevId/nextId include them).
+// The chapter before/after `ch` in the reading order. Side stories either sit after their arcs (the server's order,
+// prevId/nextId) or, with Settings → Side stories → "In their own section", come after the whole main story as a
+// series of their own: the main story then runs straight through and the side stories lead on from one to the next.
+const sideSection = () => settings.sidePlace === 'section';
+const readingOrder = () => [...toc.chapters.filter(c => !c.side), ...toc.chapters.filter(c => c.side)];
 function neighborId(ch, dir) {
   const id = dir > 0 ? ch?.nextId : ch?.prevId;
-  if (!id || !settings.skipSide || !toc) return id ?? null;
-  const list = toc.chapters;
-  let at = list.findIndex(c => c.id === id);
-  if (at === -1 || !list[at].side) return id;
-  while (at >= 0 && at < list.length && list[at].side) at += dir;
-  return list[at]?.id ?? null;
+  if (!sideSection() || !toc || !ch) return id ?? null;
+  const list = readingOrder();
+  const at = list.findIndex(c => c.id === ch.id);
+  if (at === -1) return id ?? null;
+  return list[at + dir]?.id ?? null;
 }
 const nextIdOf = ch => neighborId(ch, 1), prevIdOf = ch => neighborId(ch, -1);
 async function getChapter(id) {
@@ -511,10 +513,12 @@ $('#reader').addEventListener('click', e => {
 function renderToc() {
   if (!toc) return;
   const arcs = {};
-  for (const c of toc.chapters) if (!(c.side && settings.skipSide)) (arcs[c.arc] ??= []).push(c);
-  $('#tocList').innerHTML = Object.entries(arcs).map(([a, list]) => `
-    <details data-arc="${a}"><summary>Arc ${a}<span>${list.length}</span></summary>
-    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.side ? '<small class="src src-side" title="Side story: not part of the main story">Side story</small>' : ''}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}</a>`; }).join('')}
+  for (const c of toc.chapters) (arcs[c.side && sideSection() ? 'side' : c.arc] ??= []).push(c);
+  const groups = Object.entries(arcs).filter(([a]) => a !== 'side');
+  if (arcs.side) groups.push(['side', arcs.side]);
+  $('#tocList').innerHTML = groups.map(([a, list]) => `
+    <details data-arc="${a}"><summary>${a === 'side' ? 'Side stories' : `Arc ${a}`}<span>${list.length}</span></summary>
+    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.side ? (sideSection() ? `<small class="src src-side" title="Read after Arc ${c.arc}">After Arc ${c.arc}</small>` : '<small class="src src-side" title="Side story: not part of the main story">Side story</small>') : ''}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}</a>`; }).join('')}
     </details>`).join('');
   markTocCurrent();
 }
@@ -905,8 +909,8 @@ function renderSettings() {
     <div class="field">Theme <select data-s="theme">${['dark', 'sepia', 'light'].map(t => `<option ${s.theme === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <div class="field">Follow along (auto-scroll) <input type="checkbox" data-s="follow" ${s.follow ? 'checked' : ''}></div>
     <div class="field">Continue to next chapter automatically <input type="checkbox" data-s="autoAdvance" ${s.autoAdvance ? 'checked' : ''}></div>
-    <div class="field">Skip side stories <input type="checkbox" data-s="skipSide" ${s.skipSide ? 'checked' : ''}></div>
-    <p class="note">Side stories (IF routes and short stories) sit in the chapter list after the arc they follow. With this on, they're hidden and Next goes straight to the main story.</p>
+    <div class="field">Side stories <select data-s="sidePlace">${[['arcs', 'After their arcs'], ['section', 'In their own section']].map(([v, l]) => `<option value="${v}" ${s.sidePlace === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <p class="note">Side stories (IF routes and short stories) either sit after the arc they follow, where Next plays them in turn, or all together in a “Side stories” section at the end of the chapter list, where Next goes straight on through the main story.</p>
     <div class="field">Read chapter titles aloud <input type="checkbox" data-s="announceTitle" ${s.announceTitle ? 'checked' : ''}></div>
     <div class="field">Keep screen awake while reading <input type="checkbox" data-s="wakeLock" ${s.wakeLock ? 'checked' : ''}></div>
     <p class="note">On iPhone, device voices stop when the screen locks. Keeping the screen awake avoids that, or switch to cloud voices (Voices → Cloud voices), which keep playing with the screen locked.</p>
@@ -972,7 +976,7 @@ $('#settingsPanel').addEventListener('input', e => {
   if (PREF_KEYS.includes(k)) sync.touch('prefs');
   if (k === 'rate') { $('#rateVal').textContent = v.toFixed(2) + '×'; reader.rateChanged(); }
   if (k === 'deviceSpeedTrim') { $('#trimVal').textContent = v.toFixed(2) + '×'; reader.rateChanged(); }
-  if (k === 'skipSide') { renderToc(); if (chapter && !isPending(chapter)) { $('#reader .endnav')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: endNav() }).firstElementChild); renderHeader(); } }
+  if (k === 'sidePlace') { renderToc(); if (chapter && !isPending(chapter)) { $('#reader .endnav')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: endNav() }).firstElementChild); renderHeader(); } }
   if (k === 'announceTitle' && chapter) { const p = reader.pos; items = buildItems(chapter); reader.items = items; reader.pos = p; }
 });
 function applySettings() {
