@@ -11,12 +11,12 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-10-30.1';
-const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow']; // synced; voices/theme/text size stay per-device
+export const APP_VERSION = '2026-11-01.1';
+const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'skipSide']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
 const DEFAULTS = {
-  rate: 1, fontSize: 19, theme: 'dark', deviceSpeedTrim: 1, deviceCal2: {}, follow: true, autoAdvance: true, announceTitle: true, wakeLock: true, lockResume: true,
+  rate: 1, fontSize: 19, theme: 'dark', deviceSpeedTrim: 1, deviceCal2: {}, follow: true, autoAdvance: true, skipSide: false, announceTitle: true, wakeLock: true, lockResume: true,
   roles: { narrator: null, dialogue: null, unknown: null }, // {voiceURI, pitch, rate}
   cast: {},                                                // name → {voiceURI, pitch, rate, auto}
   engine: 'device',                                        // 'device' | 'cloud' (per device)
@@ -39,6 +39,18 @@ async function getJSON(url, headers) {
   return j;
 }
 // The sync code goes along so machine-translated chapters (owner-only) load; other chapters ignore it.
+// The chapter before/after `ch` in the reading list. With "Skip side stories" on, side stories are passed over
+// (the server's prevId/nextId include them).
+function neighborId(ch, dir) {
+  const id = dir > 0 ? ch?.nextId : ch?.prevId;
+  if (!id || !settings.skipSide || !toc) return id ?? null;
+  const list = toc.chapters;
+  let at = list.findIndex(c => c.id === id);
+  if (at === -1 || !list[at].side) return id;
+  while (at >= 0 && at < list.length && list[at].side) at += dir;
+  return list[at]?.id ?? null;
+}
+const nextIdOf = ch => neighborId(ch, 1), prevIdOf = ch => neighborId(ch, -1);
 async function getChapter(id) {
   if (!chapterCache.has(id)) chapterCache.set(id, getJSON(`${API}/chapter/${encodeURIComponent(id)}`, sync.code ? { 'x-sync-code': sync.code } : undefined).catch(e => { chapterCache.delete(id); throw e; }));
   return chapterCache.get(id);
@@ -77,7 +89,7 @@ const sync = new Sync({
     : f === 'cloud' ? settings.cloud
     : Object.fromEntries(PREF_KEYS.map(k => [k, settings[k]])),
   applyField: async (f, v) => {
-    if (f === 'prefs') { for (const k of PREF_KEYS) if (k in (v ?? {})) settings[k] = v[k]; saveSettings(); applySettings(); }
+    if (f === 'prefs') { for (const k of PREF_KEYS) if (k in (v ?? {})) settings[k] = v[k]; saveSettings(); applySettings(); if (toc) renderToc(); }
     if (f === 'cloud' && v?.cast) { settings.cloud = { roles: { narrator: null, dialogue: null, unknown: null, ...v.roles }, cast: v.cast }; aliasesChanged(); saveSettings(); cloud.invalidate(); if ($('#dlgVoices').open) renderCloud(); }
     if (f === 'rules' && Array.isArray(v)) { rules = v; store.save('rules', rules); compiled = compileRules(rules); if ($('#dlgVoices').open) renderPron(); }
     if (f === 'progress' && v?.chapterId) {
@@ -236,7 +248,7 @@ const cloud = new CloudPlayer({
   onBuffering: on => { document.body.classList.toggle('buffering', on); if (on) $('#lineInfo').textContent = 'Preparing audio…'; else $('#lineInfo').textContent = `Line ${Math.max(cloud.pos, 0)} of ${items.length - 1}`; },
   onStatus: st => { cloudStatus = st; renderCloudStatus(); },
   onUsage: u => { cloudUsage = u; if ($('#dlgVoices').open) renderMeter(); },
-  onNearEnd: () => { if (chapter?.nextId) getChapter(chapter.nextId).then(ch => { if (!isPending(ch)) cloud.prefetchChapter(ch); }).catch(() => {}); },
+  onNearEnd: () => { if (nextIdOf(chapter)) getChapter(nextIdOf(chapter)).then(ch => { if (!isPending(ch)) cloud.prefetchChapter(ch); }).catch(() => {}); },
   onFallback: e => {
     if (e.info?.error === 'quota') { quotaHit = true; if ($('#dlgVoices').open) renderMeter(); }
     // Device voices can't play (or play silently) while the app is in the background; stay paused instead.
@@ -305,13 +317,13 @@ function labelCredit(m = {}) {
   return ` No speaker labels${l?.reason ? ` (${esc(l.reason)})` : ''}. <button class="small" id="mtlRelabel">Add speaker labels</button>`;
 }
 const endNav = () => `<div class="endnav">
-    <button class="btn" data-go="${esc(chapter.prevId ?? '')}" ${chapter.prevId ? '' : 'disabled'}>‹ Previous</button>
-    <button class="btn primary" data-go="${esc(chapter.nextId ?? '')}" ${chapter.nextId ? '' : 'disabled'}>Next chapter ›</button></div>`;
+    <button class="btn" data-go="${esc(prevIdOf(chapter) ?? '')}" ${prevIdOf(chapter) ? '' : 'disabled'}>‹ Previous</button>
+    <button class="btn primary" data-go="${esc(nextIdOf(chapter) ?? '')}" ${nextIdOf(chapter) ? '' : 'disabled'}>Next chapter ›</button></div>`;
 function renderHeader() {
-  $('#hdrArc').textContent = chapter.arc ? `Arc ${chapter.arc}${chapter.kind === 'mtl' ? ' · machine translation' : ''}` : 'Re:Zero';
+  $('#hdrArc').textContent = chapter.arc ? `Arc ${chapter.arc}${chapter.kind === 'mtl' ? ' · machine translation' : chapter.side ? ' · side story' : ''}` : 'Re:Zero';
   $('#hdrTitle').textContent = chapter.tocTitle || chapter.title;
-  $('#btnPrevCh').disabled = !chapter.prevId;
-  $('#btnNextCh').disabled = !chapter.nextId;
+  $('#btnPrevCh').disabled = !prevIdOf(chapter);
+  $('#btnNextCh').disabled = !nextIdOf(chapter);
   document.title = `${chapter.tocTitle || chapter.title} · Re:Zero Reader`;
   if ('mediaSession' in navigator && window.MediaMetadata) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: chapter.tocTitle || chapter.title, artist: 'Re:Zero Web Novel', album: chapter.arc ? `Arc ${chapter.arc}` : '',
@@ -346,7 +358,7 @@ function onIndex(p) {
     store.save('progress', progress);
     sync.touch('progress');
   }, 600);
-  if (chapter.nextId && p > items.length * 0.7) prefetchNext();
+  if (nextIdOf(chapter) && p > items.length * 0.7) prefetchNext();
 }
 
 let navSeq = 0;                              // the latest openChapter wins when loads overlap
@@ -379,12 +391,12 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   else if (elByPos[pos]) scrollToLine(elByPos[pos]);
   if (autoplay || wasPlaying) reader.play(items[pos]?.silent ? pos + 1 : pos);
   markTocCurrent();
-  if (/^mtl--/.test(chapter.nextId ?? '')) prefetchNext(); // translating takes a while: start it now, not at 70%
+  if (/^mtl--/.test(nextIdOf(chapter) ?? '')) prefetchNext(); // translating takes a while: start it now, not at 70%
   setTimeout(() => sync.flush(), 1500); // chapter changes sync promptly
 }
 
 function onChapterEnd() {
-  if (settings.autoAdvance && chapter?.nextId) openChapter(chapter.nextId, -1, { autoplay: true });
+  if (settings.autoAdvance && nextIdOf(chapter)) openChapter(nextIdOf(chapter), -1, { autoplay: true });
   else toast('End of chapter');
 }
 
@@ -467,7 +479,7 @@ function renderPending() {
   renderHeader();
 }
 function prefetchNext() {
-  const id = chapter?.nextId; if (!id) return;
+  const id = nextIdOf(chapter); if (!id) return;
   getChapter(id).then(ch => { if (isPending(ch) && mtlCanStart(id, ch)) mtlTranslate(id).catch(() => {}); }).catch(() => {});
 }
 $('#reader').addEventListener('click', e => {
@@ -499,10 +511,10 @@ $('#reader').addEventListener('click', e => {
 function renderToc() {
   if (!toc) return;
   const arcs = {};
-  for (const c of toc.chapters) (arcs[c.arc] ??= []).push(c);
+  for (const c of toc.chapters) if (!(c.side && settings.skipSide)) (arcs[c.arc] ??= []).push(c);
   $('#tocList').innerHTML = Object.entries(arcs).map(([a, list]) => `
     <details data-arc="${a}"><summary>Arc ${a}<span>${list.length}</span></summary>
-    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}</a>`; }).join('')}
+    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.side ? '<small class="src src-side" title="Side story: not part of the main story">Side story</small>' : ''}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}</a>`; }).join('')}
     </details>`).join('');
   markTocCurrent();
 }
@@ -893,6 +905,8 @@ function renderSettings() {
     <div class="field">Theme <select data-s="theme">${['dark', 'sepia', 'light'].map(t => `<option ${s.theme === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <div class="field">Follow along (auto-scroll) <input type="checkbox" data-s="follow" ${s.follow ? 'checked' : ''}></div>
     <div class="field">Continue to next chapter automatically <input type="checkbox" data-s="autoAdvance" ${s.autoAdvance ? 'checked' : ''}></div>
+    <div class="field">Skip side stories <input type="checkbox" data-s="skipSide" ${s.skipSide ? 'checked' : ''}></div>
+    <p class="note">Side stories (IF routes and short stories) sit in the chapter list after the arc they follow. With this on, they're hidden and Next goes straight to the main story.</p>
     <div class="field">Read chapter titles aloud <input type="checkbox" data-s="announceTitle" ${s.announceTitle ? 'checked' : ''}></div>
     <div class="field">Keep screen awake while reading <input type="checkbox" data-s="wakeLock" ${s.wakeLock ? 'checked' : ''}></div>
     <p class="note">On iPhone, device voices stop when the screen locks. Keeping the screen awake avoids that, or switch to cloud voices (Voices → Cloud voices), which keep playing with the screen locked.</p>
@@ -958,6 +972,7 @@ $('#settingsPanel').addEventListener('input', e => {
   if (PREF_KEYS.includes(k)) sync.touch('prefs');
   if (k === 'rate') { $('#rateVal').textContent = v.toFixed(2) + '×'; reader.rateChanged(); }
   if (k === 'deviceSpeedTrim') { $('#trimVal').textContent = v.toFixed(2) + '×'; reader.rateChanged(); }
+  if (k === 'skipSide') { renderToc(); if (chapter && !isPending(chapter)) { $('#reader .endnav')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: endNav() }).firstElementChild); renderHeader(); } }
   if (k === 'announceTitle' && chapter) { const p = reader.pos; items = buildItems(chapter); reader.items = items; reader.pos = p; }
 });
 function applySettings() {
@@ -1002,8 +1017,8 @@ $('#btnPlay').onclick = () => {
 };
 $('#btnBack').onclick = () => reader.step(-1);
 $('#btnFwd').onclick = () => reader.step(1);
-$('#btnPrevCh').onclick = () => chapter?.prevId && openChapter(chapter.prevId);
-$('#btnNextCh').onclick = () => chapter?.nextId && openChapter(chapter.nextId);
+$('#btnPrevCh').onclick = () => prevIdOf(chapter) && openChapter(prevIdOf(chapter));
+$('#btnNextCh').onclick = () => nextIdOf(chapter) && openChapter(nextIdOf(chapter));
 $('#btnRate').onclick = () => {
   const i = RATES.findIndex(r => r >= settings.rate - 0.001);
   settings.rate = RATES[(i + 1) % RATES.length]; saveSettings(); applySettings(); sync.touch('prefs');

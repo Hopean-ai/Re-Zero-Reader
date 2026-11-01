@@ -103,6 +103,15 @@ Arc 3 ch. 14–53 live on hosts with no index to read (Google Docs, Google Sites
 remonwater URLs are allowed by path prefix (`ALLOWED_URL_PREFIXES`), not whole host. Curated chapters also get
 their title line, inline `(T/N: …)` notes, link lines and "Previous Contents Next" nav stripped.
 
+### Side stories
+
+The author's free web side stories that have an English translation (the IF routes, Re:Zero School! first period, Witch
+Cult's Twitter shorts; 11 as of Nov 2026) are hand-curated in `shared/side-stories.js` and placed at the end of the arc
+each is meant to be read after (Re:ZeroDB's "read after arc"), behind any machine-translated chapters. They carry
+`side: true` in the TOC and chapter JSON, get a "Side story" badge, and Settings → "Skip side stories" (synced) hides
+them from the list and makes Previous / Next / auto-advance pass over them. Light-novel short stories and Ex volumes
+(paid, sold in English by Yen Press) are left out, as are side stories with no English translation yet.
+
 ## Phase 6: machine translation of missing chapters
 
 Main-story chapters that no English translation covers (as of Oct 2026: Arc 3 ch. 54–84 plus the Arc 3 fragment

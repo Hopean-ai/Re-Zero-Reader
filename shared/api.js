@@ -14,6 +14,7 @@ import {
   isAllowedUrl, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, reclassify, summarize, contentHash, stripTags,
 } from './parse.js';
 import { EXTRA_CHAPTERS } from './extra-chapters.js';
+import { mergeSideStories } from './side-stories.js';
 import { mergeMissing } from './syosetu.js';
 import { handleMtl, mtlChapter, loadJpIndex, mtlTitles, blobs } from './mtl.js';
 
@@ -94,6 +95,8 @@ async function getToc(env) {
     try {
       ({ chapters, replaced } = mergeMissing(chapters, await loadJpIndex(env, fetchOnce), await mtlTitles(env)));
     } catch { cacheTtl = 600; }
+    // Side stories go last, at the end of the arc each follows (after its machine-translated chapters).
+    chapters = mergeSideStories(chapters);
     return { source: TOC_URL, generatedAt: new Date().toISOString(), count: chapters.length, chapters, replaced, ...(cacheTtl ? { cacheTtl } : {}) };
   });
 }
@@ -244,6 +247,7 @@ export async function buildChapter(entry, env, origin, { fresh = false, waitUnti
   return {
     id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle: entry.title,
     sourceUrl: entry.url, host: entry.host, kind: entry.kind,
+    ...(entry.side ? { side: true } : {}),
     sourceModified: modified, fetchedAt,
     contentHash: await contentHash(segments),
     stats: summarize(segments),
