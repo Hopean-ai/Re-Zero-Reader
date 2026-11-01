@@ -56,7 +56,7 @@ async function upstream(url, accept = 'text/html', ua = UA, signal) {
   return r;
 }
 
-const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p3`;
+const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p4`; // p4: side stories added
 // Upstream text with two retries for network errors, 5xx, and 403/429 (syosetu sometimes turns away
 // requests from Cloudflare; the retries back off and identify as a regular browser).
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
