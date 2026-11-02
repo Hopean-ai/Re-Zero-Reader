@@ -34,7 +34,7 @@ import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.j
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
 import { ENGINES, translateLines, otherPart, freeChars, serviceOrder, SERVICE_NAMES } from './mt-others.js';
-import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from './checks.js';
+import { CHECK_SYSTEM, CHECK_SYSTEM_FIX, checkPrompt, parseFixes, applyFixes } from './checks.js';
 import { SPEAKERS, GUIDE_BLOCK, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
@@ -389,10 +389,10 @@ function labelEstimate(cfg, src) {
 // One Claude request over the chapter's Japanese and English (shared/checks.js). Returns {status: 'done' |
 // 'declined', fixes: [{n, old, new}], usage, model, reason?}. A refusal, or a reply without <fixes>, is a
 // decline: it stands and the chapter keeps DeepL's text. Other failures throw with the usage in e.calls.
-export async function checkChapter({ client, model, effort, src, lines, cast = [] }) {
+export async function checkChapter({ client, model, effort, src, lines, cast = [], system = CHECK_SYSTEM }) {
   const task = 'check the names and pronouns in this chapter';
   let r;
-  try { r = await callModel(client, { model, effort }, checkPrompt({ src, lines, cast }), { system: CHECK_SYSTEM, task, maxTokens: 21000 }); }
+  try { r = await callModel(client, { model, effort }, checkPrompt({ src, lines, cast }), { system, task, maxTokens: 21000 }); }
   catch (e) {
     if (e.declined) return { status: 'declined', fixes: [], usage: addUp(e.calls ?? []), model, reason: e.message };
     throw e;
@@ -641,14 +641,16 @@ async function labelStep({ env, cfg, state, store, row, plan, base, entry, src, 
 // The name and pronoun check of a DeepL chapter, like labelStep: skipped when it is off or the budget can't
 // cover it; a failure other than a decline fails the request, and after three tries the chapter is put
 // together without it. `model` overrides the configured one (scripts/mtl.mjs recheck --model).
-async function checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast, model = cfg.checkModel, effort = cfg.checkEffort }) {
+async function checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast, parts, model = cfg.checkModel, effort = cfg.checkEffort }) {
   const skip = reason => ({ status: 'skipped', reason, fixes: [], usage: ZERO(), model: null });
   if (!hasAnthropic(env)) return skip('no ANTHROPIC_API_KEY');
   const m = monthKey(), used = await state.usage(m);
   if (used.usd + checkEstimate(model, src) > cfg.capUsd) return skip(`the monthly budget is used up ($${used.usd.toFixed(2)} of $${cfg.capUsd})`);
   let checked;
   try {
-    checked = await checkChapter({ client: anthropic(env), model, effort, src, lines, cast });
+    // Parts from Google, Azure or Amazon also get short mistranslated phrases fixed.
+    const system = parts.some(p => p.model in ENGINES) ? CHECK_SYSTEM_FIX : CHECK_SYSTEM;
+    checked = await checkChapter({ client: anthropic(env), model, effort, src, lines, cast, system });
   } catch (e) {
     const u = addUp(e.calls ?? []);
     if (u.calls) { await state.addUsage(m, u); row.cost = (row.cost ?? 0) + u.usd; await state.update(id, { cost: row.cost }); }
@@ -733,7 +735,11 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     if (mt) {
       if (mt.engines) return json(Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, e.ready(env)])));
       if (!Array.isArray(mt.lines) || mt.lines.length > 400 || mt.lines.some(l => typeof l !== 'string') || mt.lines.join('').length > 12000) return json({ error: 'not allowed' }, 400);
-      try { return json({ lines: await translateLines(mt.engine, env, mt.lines) }); }
+      try {
+        const lines = await translateLines(mt.engine, env, mt.lines);
+        await state.addServiceChars(monthKey(), mt.engine, mt.lines.join('').length);   // counts toward the free allowance
+        return json({ lines });
+      }
       catch (e) { return json({ error: String(e.message ?? e) }, e.status ?? 502); }
     }
     if (deepl) {
@@ -804,7 +810,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
           const row = { ...(await state.get(id)) };
           plan.checkTries = 0;
           const lines = assembleLines(src, parts, labeled);
-          try { checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [], model, effort: ['low', 'medium', 'high'].includes(checkEffort) ? checkEffort : cfg.checkEffort }); }
+          try { checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [], parts, model, effort: ['low', 'medium', 'high'].includes(checkEffort) ? checkEffort : cfg.checkEffort }); }
           catch (e) { return json({ ...progress(await state.get(id)), status: 'done', error: String(e.message ?? e), stage: 'check' }, e.status ?? 502); }
           await store.put(`${base}/checks.json`, { ...checked, at: new Date().toISOString() });
           costUsd = +(costUsd + checked.usage.usd).toFixed(4);
@@ -938,7 +944,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       if (parts.length === plan.parts.length && plan.check && !checked) {
         if (translated) return json({ ...progress(await state.get(id)), ...more() });
         const lines = assembleLines(src, parts, labeled);
-        checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [] });
+        checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [], parts });
         await store.put(checksKey, { ...checked, at: new Date().toISOString() });
       }
       if (parts.length === plan.parts.length) {

@@ -46,6 +46,17 @@ Names the reader uses for recurring characters (exact spellings): ${SPEAKERS}.
 
 export const CHECK_SYSTEM = [GUIDE_BLOCK, CHECK_RULES];
 
+// Chapters translated by Google, Azure or Amazon: the same check, plus short phrases whose meaning the Japanese
+// plainly contradicts (a third fewer serious errors on Google in the 2026-11-02 eval; DeepL makes few of those).
+export const CHECK_RULES_FIX = CHECK_RULES
+  .replace('DeepL translated the chapter line by line', 'A machine translation service translated the chapter line by line')
+  .replace('so DeepL sometimes guesses wrong', 'so the service sometimes guesses wrong')
+  .replace("- A character's or place's name spelled differently", `- A short phrase (up to about eight words) whose meaning the Japanese plainly contradicts: a negation flipped, subject and object swapped, a word mistranslated so that what happens changes (刀 as "knife" is fine; 殴った as "kissed" is not). Give the corrected phrase, keeping the rest of the sentence; leave clumsy but correct English alone.
+- A character's or place's name spelled differently`)
+  .replace('Leave everything else alone: style, word choice, tense, other meaning errors,', 'Leave everything else alone: style, word choice, tense, longer meaning errors,')
+  .replace("change only the name or pronoun (and a verb form that has to agree with it, such as I am → he is)", "change only the name, pronoun or wrong phrase (and a verb form that has to agree with it, such as I am → he is)");
+export const CHECK_SYSTEM_FIX = [GUIDE_BLOCK, CHECK_RULES_FIX];
+
 // Lines worth checking: those with letters in them (scene breaks and wordless cries are left out).
 const checkable = t => typeof t === 'string' && /\p{L}/u.test(t);
 

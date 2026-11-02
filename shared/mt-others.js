@@ -108,6 +108,20 @@ export async function translateLines(engine, env, lines) {
   return out;
 }
 
+// ---------- help for services that take no glossary or instructions (Google, Azure, Amazon) ----------
+// (Putting the glossary's English names into the Japanese before sending was tried: more who-did-what errors.)
+
+// Speech that is one short interjection (「へ」, 「――え」, 「あっ」): written out as WCT does instead of being sent,
+// since Google reads a lone へ as "fart" and え as "picture".
+const INTERJECTIONS = { 'え': 'Eh', 'へ': 'Huh', 'あ': 'Ah', 'お': 'Oh', 'う': 'Ugh', 'ん': 'Hm', 'は': 'Ha', 'ほ': 'Hoh', 'わ': 'Wah', 'な': 'Wha', 'ひ': 'Hii', 'ああ': 'Ahh', 'あぁ': 'Ahh', 'うん': 'Yeah', 'はい': 'Yes', 'いや': 'No', 'おい': 'Hey', 'ねえ': 'Hey', 'ねぇ': 'Hey', 'ふん': 'Hmph', 'はあ': 'Haah', 'はぁ': 'Haah', 'へえ': 'Huh', 'へぇ': 'Huh', 'ほう': 'Hoh', 'ほぉ': 'Hoh', 'うう': 'Ugh', 'うぅ': 'Ugh', 'えぇ': 'Ehh', 'えー': 'Ehh', 'む': 'Mm', 'むぅ': 'Mmm', 'うぐ': 'Ugh', 'ぐ': 'Gh', 'くっ': 'Kh', 'ちっ': 'Tch', 'げ': 'Ugh', 'げっ': 'Ugh', 'ふぇ': 'Fueh', 'はっ': 'Hah', 'ふふ': 'Hehe', 'あら': 'My', 'おや': 'Oh my' };
+export function interjection(inner) {
+  const m = plain(inner).match(/^((?:――|…)*)([ぁ-ゖー]{1,3}?)([っッ]?)([！？!?…―。、〜ー]*)$/);
+  if (!m) return null;
+  const en = INTERJECTIONS[m[2] + m[3]] ?? INTERJECTIONS[m[2]];
+  if (!en) return null;
+  return polish(`${m[1]}${en}${m[4].replace(/[。、〜ー]/g, '') || (m[3] ? '!' : '.')}`);
+}
+
 // One part of a chapter in the same shape as deeplPart's: speech as [text], scene breaks kept, wordless speech
 // written out without the service. `translate(lines)` → English lines (translateLines, or the eval relay).
 export async function otherPart({ translate, src, plan, k, engine }) {
@@ -116,7 +130,7 @@ export async function otherPart({ translate, src, plan, k, engine }) {
   for (let n = from + 1; n <= to; n++) {
     const line = src.lines[n - 1];
     if (isSeparator(line)) { out[n] = line; continue; }
-    const inner = speechOf(line), w = inner != null ? wordless(inner) : null;
+    const inner = speechOf(line), w = inner != null ? wordless(inner) ?? interjection(inner) : null;
     if (w != null) out[n] = `[${w}]`;
     else jobs.push({ n, speech: inner != null, text: plain(line) });
   }

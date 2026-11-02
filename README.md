@@ -183,6 +183,12 @@ others' characters are counted in D1 (`mtl_service_usage`) and stop at 97% of th
 Cloud Translation API enabled), `AZURE_TRANSLATOR_KEY` + `AZURE_TRANSLATOR_REGION`, `AWS_ACCESS_KEY_ID` +
 `AWS_SECRET_ACCESS_KEY` + `AWS_REGION`. Only DeepL gets the glossary and pronoun hints; Claude's speaker labels and the
 name and pronoun check run whichever service translated. When every allowance is used up, the chapter stops with an error.
+Lone interjections (「へ」, 「え」) are written out from a table instead of being sent (Google reads へ as "fart"), and a
+chapter with parts from Google, Azure or Amazon gets a wider check (`CHECK_RULES_FIX` in `shared/checks.js`) that also
+fixes short phrases whose meaning the Japanese plainly contradicts: on the three eval chapters Google's serious errors
+went from 4.2–5.1% (plain check) to 3.1–3.2% (`eval-set … --engine google --labels --check-fix --judge`). Tried and
+dropped: putting the glossary's English names into the Japanese before Google (more who-did-what errors) and checking
+style-guide terms and honorifics (no gain).
 
 **Claude's reading of the chapter** (`shared/labels.js`). When the server also has `ANTHROPIC_API_KEY`, a DeepL
 chapter starts with one Claude request (high effort) that reads the Japanese and answers with line numbers, speaker

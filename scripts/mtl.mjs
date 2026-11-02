@@ -43,7 +43,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseIndexPage, parseEpisode, storyEpisodes, episodeUrl, indexPageUrl, NAROU_API, PER_PAGE } from '../shared/syosetu.js';
 import { otherPart } from '../shared/mt-others.js';
-import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from '../shared/checks.js';
+import { CHECK_SYSTEM, CHECK_SYSTEM_FIX, checkPrompt, parseFixes, applyFixes } from '../shared/checks.js';
 import { planParts, translatePart, assemble, assembleLines, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
 import { deeplPart, DEEPL_INSTRUCTIONS, ENGINE_VERSION, glossaryEntries } from '../shared/deepl.js';
 import { LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, speechLines } from '../shared/labels.js';
@@ -171,7 +171,7 @@ async function judgeChapter(dir, src, parts, chapter, refSegs, res) {
   for (const p of res.pairs) if (p.a.length && p.b.length) for (const i of p.a) refFor[lineOf[i]] = p.b.map(j => B[j].text).join(' ');
   const items = lineOf.filter(n => !/^[\[]?[―…!?.\sHk]*[\]]?$/.test(lines[n]))
     .map(n => `[${n}]\nJP: ${src.lines[n - 1]}\nMT: ${lines[n]}\nREF: ${refFor[n] ?? '(no match)'}`);
-  const user = `${items.join('\n\n')}\n\nRate each of the ${items.length} items.`;
+  const user = `${items.join("\n\n")}\n\nRate each of the ${items.length} items.${process.env.JUDGE_SALT ? `\n(Run ${process.env.JUDGE_SALT}.)` : ""}`;
   const got = await cached(path.join(dir, `judge-${hash(JUDGE_SYSTEM + user)}.json`), async () => {
     const r = await api('POST', '/mtl/eval', { claude: { system: JUDGE_SYSTEM, user } });
     if (!r.ok) throw new Error(r.body.error ?? `HTTP ${r.status}`);
@@ -217,7 +217,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
     // Google, Azure or Amazon, through the server's keys (shared/mt-others.js).
     tag = engine;
     const translate = async lines => { const r = await api('POST', '/mtl/eval', { mt: { engine, lines } }); if (!r.ok) throw new Error(r.body.error ?? `HTTP ${r.status}`); return r.body.lines; };
-    for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `${engine}-p${k}.json`), () => otherPart({ translate, src, plan, k, engine })));
+    for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `${tag}-p${k}.json`), () => otherPart({ translate, src, plan, k, engine })));
   }
   let labeled = null;
   if (withLabels) labeled = { status: lab.declined ? 'declined' : 'done', labels: lab.declined ? {} : parseLabels(lab.text, want), cast: lab.declined ? [] : parseCast(lab.text), usage: lab.usage, model: lab.model ?? null, want: want.length };
@@ -225,8 +225,9 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   // --check: Claude's name and pronoun check on the finished lines, as the server runs it (shared/checks.js).
   if (check) {
     const user = checkPrompt({ src: partial, lines: assembleLines(partial, parts, labeled), cast: labeled?.cast ?? [] });
-    const got = await cached(path.join(dir, `check-${hash(CHECK_SYSTEM.join('') + user)}.json`), async () => {
-      const r = await api('POST', '/mtl/eval', { claude: { system: CHECK_SYSTEM, user, model: 'claude-sonnet-5-5', effort: 'high' } });
+    const sys = check === 'fix' ? CHECK_SYSTEM_FIX : CHECK_SYSTEM;
+    const got = await cached(path.join(dir, `check-${hash(sys.join('') + user)}.json`), async () => {
+      const r = await api('POST', '/mtl/eval', { claude: { system: sys, user, model: 'claude-sonnet-5-5', effort: 'high' } });
       if (!r.ok) throw new Error(r.body.error ?? `HTTP ${r.status}`);
       return { text: r.body.text, usage: r.body.usage };
     });
@@ -234,7 +235,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
     const { lines: fixed, applied } = applyFixes(merged, parseFixes(got.text) ?? []);
     if (!quiet) console.log(`  check: ${applied} fixes, $${(got.usage?.usd ?? 0).toFixed(3)}`);
     parts = [{ ...parts[0], lines: fixed, usage: parts.reduce((u, p) => ({ ...u, input: u.input + (p.usage?.input ?? 0) }), { ...parts[0].usage, input: 0 }) }];
-    tag += '-checked';
+    tag += check === 'fix' ? '-checkfix' : '-checked';
   }
   const chapter = await assemble({ id: `eval--a${arc}-c${num}`, arc, url: src.url, host: 'ncode.syosetu.com', jp: { num } }, partial, parts, {}, labeled);
   // With --parts, compare against the matching share of the reference only.
@@ -362,7 +363,7 @@ if (cmd === 'status') {
   }
 
 } else if (cmd === 'eval-set' || (cmd === 'eval' && !args.includes('--claude'))) {
-  const engine = flag(args, '--engine', 'deepl'), check = has(args, '--check');
+  const engine = flag(args, '--engine', 'deepl'), checkFix = has(args, '--check-fix'), check = has(args, '--check') ? true : checkFix ? 'fix' : false;
   const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), labelEffort = flag(args, '--label-effort'), chapters = flag(args, '--chapters');
   const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, labelEffort, engine, check };
   if (cmd === 'eval') { const arc = +args[0], num = +args[1]; if (!arc || !num) fail('usage: eval <arc> <chapter> [flags]'); await serverEval(arc, num, o); process.exit(0); }
