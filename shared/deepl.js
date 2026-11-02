@@ -14,7 +14,7 @@
 // Free API keys end in ":fx" (500,000 characters a month at no cost); others are DeepL API Pro.
 
 import { STYLE_GUIDE } from './mtl-guide.js';
-import { isSeparator } from './parse.js';
+import { isSeparator, classifyBlock } from './parse.js';
 import { speechOf } from './labels.js';
 
 const JP = /[ぁ-ゖァ-ヺ一-鿿]/;
@@ -173,6 +173,18 @@ export function repairSpeech(line) {
     if (f && f[1].trim().split(/\s+/).length <= 12) t = f[2].trim();
   } else if (colon && /^["“「『]/.test(t) && /["”」』]$/.test(t)) t = unquote(t);
   return t === m[1] ? line : `[${t}]`;
+}
+
+// Quote marks the translation put around a line whose Japanese has none: a ―― thought (――痛い、ヤバい！ →
+// “It hurts, this is bad!”, ――レムさん！？ → “Rem-san!?”). The reader would take the paragraph for speech nobody is
+// labeled as saying, so when it would, the marks go and it stays narration. Quotes DeepL puts around a word inside
+// narration (“protection”) and lines of speech ([…], Name: […]) are left alone.
+const JP_QUOTES = /[「」『』“”"〝〟″]/;
+export function dropAddedQuotes(line, jp) {
+  if (typeof line !== 'string' || typeof jp !== 'string' || JP_QUOTES.test(jp)) return line;
+  const c = classifyBlock(line);
+  if (c.type !== 'dialogue' || c.speaker) return line;
+  return line.replace(/\s*[“”"]\s*/g, m => (/^\s|\s$/.test(m) ? ' ' : '')).replace(/ {2,}/g, ' ').trim();
 }
 
 // WCT punctuation (style guide, Formatting): ―― for em dashes, with a space after it between words and none

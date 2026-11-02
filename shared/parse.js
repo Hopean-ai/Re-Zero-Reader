@@ -179,7 +179,8 @@ function closedBeforeWords(body) {
     if (opens) depth++;
     else if (ch === '”' || ch === '"') {
       if (depth) depth--;
-      else if (/^[.,!?…~―—-]*\s+[\p{L}\p{N}]/u.test(body.slice(k + 1))) return true;
+      // Words after a space, or straight after a dash (“Poison”――this does not mean …: a term, then narration).
+      else if (/^(?:[.,!?…~―—-]*\s+|[―—]+\s*)[\p{L}\p{N}]/u.test(body.slice(k + 1))) return true;
       else if (/^[.,!?…~―—-]*\s+["“]/.test(body.slice(k + 1))) quoteAfter = true;
     } else if (quoteAfter && !depth && /[\p{L}\p{N}]/u.test(ch)) return true;
   }

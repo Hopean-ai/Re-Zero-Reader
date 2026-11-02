@@ -188,6 +188,20 @@ export function applyLabels(lines, labels = {}) {
   return out;
 }
 
+// Speech the Japanese runs over two paragraphs (「…  / …」): the first is translated as narration and isn't in
+// <label_lines>, the second is. The first gets the label Claude gave the second, so the line isn't left without one.
+export function labelOpenedSpeech(lines, src, labels = {}) {
+  const out = { ...lines };
+  const count = (t, c) => t.split(c).length - 1;
+  src.lines.forEach((jp, i) => {
+    const n = i + 1, label = labels[n + 1], t = out[n];
+    if (!/^「/.test(jp) || count(jp, '「') <= count(jp, '」') || !label || label === '-' || typeof t !== 'string' || /^\[[\s\S]*\]$/.test(t)) return;
+    if (count(src.lines[i + 1] ?? '', '」') <= count(src.lines[i + 1] ?? '', '「')) return;
+    out[n] = `${label}: [${t.trim().replace(/^[“"]\s*/, '').replace(/\s*[”"]$/, '')}]`;
+  });
+  return out;
+}
+
 // Labels to remember for later chapters: names outside the speaker list, most used first.
 export function knownLabels(counts = {}, max = 150) {
   const preset = new Set(Object.keys(PRESET_CAST.cast));

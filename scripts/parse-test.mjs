@@ -143,6 +143,8 @@ test('unlabeled speech with mixed or lost quote marks', () => {
   narration('"Over here," said Kiri, "and there.”');
   narration('Kiri said, "Over here.”');
   narration('“Eek!?” “Whoa!?” Cries rang out as the two fell.');
+  narration('“Poison”――this does not mean a lethal substance was given.');   // a term, then narration after the dash
+  said('“Wait――”', null, 'Wait――');
   narration('"Eek!?" "Whoa!?" Cries rang out as the “Hag” fell――');
   const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
   assert.deepEqual(rows(['Lio: “It went', 'reasonably well.”', 'Then it rained.”']),

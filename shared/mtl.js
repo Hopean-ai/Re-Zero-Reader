@@ -31,8 +31,8 @@ import { STYLE_GUIDE, GUIDE_FETCHED } from './mtl-guide.js';
 import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_LABEL } from './syosetu.js';
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
-import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, DEEPL_DEFAULTS } from './deepl.js';
-import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, speechLines, knownLabels, countLabels } from './labels.js';
+import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
+import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -366,8 +366,8 @@ export function mtlHeading(entry, enTitle) {
 // `labeled`: the speaker-label step's result for a DeepL chapter (labelChapter), or null.
 export async function assemble(entry, src, parts, meta = {}, labeled = null) {
   let lines = {};
-  for (const p of parts) for (const [n, l] of Object.entries(p.lines)) lines[n] = repairSpeech(l);
-  if (labeled) lines = applyLabels(lines, labeled.labels);
+  for (const p of parts) for (const [n, l] of Object.entries(p.lines)) lines[n] = dropAddedQuotes(repairSpeech(l), src.lines[n - 1]);
+  if (labeled) lines = labelOpenedSpeech(applyLabels(lines, labeled.labels), src, labeled.labels);
   const blocks = src.lines.map((l, i) => ({ tag: 'p', text: isSeparator(l) ? '※ ※ ※' : lines[i + 1] }));
   const segments = blocksToSegments(blocks).map((s, i) => ({ ...s, i }));
   const enTitle = parts.find(p => p.title)?.title || src.title.match(/『(.*)』/)?.[1] || src.title;

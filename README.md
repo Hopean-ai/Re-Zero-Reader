@@ -173,7 +173,10 @@ names, and each character's pronouns and Japanese name, never the book's text. D
 name spellings as custom instructions ("Reala she/her", "リアラ → Reala"), since Japanese usually leaves gender unsaid
 and DeepL otherwise spells an unfamiliar name two ways in one chapter. (Telling DeepL who says each line, with a tag
 in front of it, made it write speech script-style, "Mimi: “…”", or as narration, "Mimi said, “…”", so it isn't
-done; assembly repairs lines stored in those forms.) The names go on the finished lines (`Name: [text]`). Claude reads the Japanese rather than DeepL's
+done; assembly repairs lines stored in those forms.) The names go on the finished lines (`Name: [text]`). Assembly also
+takes off quote marks DeepL put around a ―― thought the Japanese wrote without any (――痛い！ → “It hurts!”), which
+would otherwise read as speech with no speaker, and gives the first half of speech the Japanese runs over two
+paragraphs (「…  / …」) the label of its second half. Claude reads the Japanese rather than DeepL's
 English because who is talking shows in first-person pronouns, sentence endings and forms of address, which the style
 guide's character index records and English flattens. Labels follow the guide's speaker-tag conventions: the name
 the chapter's narration uses (codenames included), `???` for a voice the narration hasn't shown yet, the narration's

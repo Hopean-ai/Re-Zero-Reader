@@ -9,8 +9,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
 import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter } from '../shared/mtl.js';
-import { speechLines, parseLabels, applyLabels, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM } from '../shared/labels.js';
-import { deeplPart, polish, wordless, speechText, repairSpeech, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
+import { speechLines, parseLabels, applyLabels, labelOpenedSpeech, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM } from '../shared/labels.js';
+import { deeplPart, polish, wordless, speechText, repairSpeech, dropAddedQuotes, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
 import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
@@ -672,6 +672,22 @@ test('DeepL: the title gets a title instruction; a line DeepL pads out is redone
     assert.match(log.at(-1).custom_instructions[0], /title of a chapter/);
     assert.equal(part.title, 'EN(前哨)');
   } finally { globalThis.fetch = real; }
+});
+
+test('quotes DeepL put around a ―― thought with no quote marks in the Japanese go; the line stays narration', () => {
+  assert.equal(dropAddedQuotes('“It hurts, this is bad!”', '――痛い、ヤバい！'), 'It hurts, this is bad!');
+  assert.equal(dropAddedQuotes('“Can’t do it?” “What’s the reason?”', 'できない？　その理由は？'), 'Can’t do it? What’s the reason?');
+  assert.equal(dropAddedQuotes('[Rem-san!?]', '「レムさん！？」'), '[Rem-san!?]');                         // speech
+  assert.equal(dropAddedQuotes('“Rem-san!?”', '『レムさん！？』'), '“Rem-san!?”');                          // quoted in the Japanese
+  assert.equal(dropAddedQuotes('The official reason was “protection.” He sat.', '保護が建前の状況だ。'), 'The official reason was “protection.” He sat.');
+});
+
+test('speech the Japanese runs over two paragraphs gets the label of its second half', () => {
+  const src = { lines: ['「死ににくい……そうだ！', '『白羊』ちゃんも一芸持ちなんじゃ」', '「違う」'] };
+  const lines = { 1: '“Hard to kill… That’s it!', 2: 'Subaru: [If White Sheep has a talent too]', 3: 'Kiri: [No]' };
+  assert.deepEqual(labelOpenedSpeech(lines, src, { 2: 'Subaru', 3: 'Kiri' }),
+    { ...lines, 1: 'Subaru: [Hard to kill… That’s it!]' });
+  assert.deepEqual(labelOpenedSpeech(lines, src, {}), lines);
 });
 
 test('speech lines: DeepL\'s script-style "<sp>Name</sp>: “…”" comes down to the words; stored "[: “…]" lines are repaired', () => {
