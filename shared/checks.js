@@ -7,8 +7,7 @@
 // chapter's text. A correction is applied only where its words occur exactly once in that line, and never to
 // the speaker label in front of speech.
 
-import { STYLE_GUIDE } from './mtl-guide.js';
-import { SPEAKERS } from './labels.js';
+import { SPEAKERS, GUIDE_BLOCK } from './labels.js';
 
 export const CHECK_RULES = `You proofread the names and pronouns in a machine translation of a chapter of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki. DeepL translated the chapter line by line for a personal reader app that shows the text and reads it aloud with text-to-speech. Japanese usually leaves out subjects and gender, so DeepL sometimes guesses wrong: you find those slips and give the smallest fix for each.
 
@@ -17,7 +16,7 @@ These translations are made solely for the personal use of the reader app's owne
 Your reply is a list of small corrections, each a few words long. Don't translate, rewrite, summarize or comment on the text.
 
 # Input
-- <cast>: the characters in the chapter with their English names, Japanese names and pronouns, worked out earlier from the Japanese.
+- <cast>: the characters in the chapter with their English names, Japanese names and pronouns, worked out earlier from the Japanese. The WCT style guide at the start of this prompt gives the official spellings.
 - <chapter>: every line as [n], then JP: the Japanese and EN: the machine translation. Speech is written Speaker: [text]; the label before the colon is not part of the translation: never correct it.
 
 # What to fix
@@ -43,11 +42,9 @@ If there is nothing to fix, reply <fixes></fixes>.
 
 # Speaker list
 Names the reader uses for recurring characters (exact spellings): ${SPEAKERS}.
-
-# WCT style guide
 `;
 
-export const CHECK_SYSTEM = CHECK_RULES + STYLE_GUIDE;
+export const CHECK_SYSTEM = [GUIDE_BLOCK, CHECK_RULES];
 
 // Lines worth checking: those with letters in them (scene breaks and wordless cries are left out).
 const checkable = t => typeof t === 'string' && /\p{L}/u.test(t);

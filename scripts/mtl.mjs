@@ -190,7 +190,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   const want = speechLines(src);
   if (withLabels || withPronouns) {
     const user = labelPrompt({ arc, src, want, known: [] });
-    lab = await cached(path.join(dir, `labels-${hash(LABEL_SYSTEM + user + (labelEffort ?? ''))}.json`), async () => {
+    lab = await cached(path.join(dir, `labels-${hash(LABEL_SYSTEM.join('') + user + (labelEffort ?? ''))}.json`), async () => {
       const r = await api('POST', '/mtl/eval', { claude: { system: LABEL_SYSTEM, user, ...(labelEffort ? { effort: labelEffort } : {}) } });
       if (r.ok) return { text: r.body.text, stop: r.body.stop, model: r.body.model, usage: r.body.usage };
       if (r.body.declined) return { declined: true, error: r.body.error, usage: r.body.usage };
@@ -389,9 +389,9 @@ if (cmd === 'status') {
   const plan = { parts: planParts(src.lines, cfg.partChars) };
   if (cmd === 'prompt') {
     const user = partPrompt({ arc, src, plan, k: partK, done: {}, terms: {}, prevChapterTail: prevTail });
-    await fs.writeFile(path.join(dir, 'system.txt'), SYSTEM_PROMPT);
+    await fs.writeFile(path.join(dir, 'system.txt'), SYSTEM_PROMPT.join('\n'));
     await fs.writeFile(path.join(dir, `user-p${partK}.txt`), user);
-    console.log(`Wrote ${path.relative(root, dir)}/system.txt (${SYSTEM_PROMPT.length} chars) and user-p${partK}.txt (${user.length} chars); ${plan.parts.length} parts.`);
+    console.log(`Wrote ${path.relative(root, dir)}/system.txt (${SYSTEM_PROMPT.join('').length} chars) and user-p${partK}.txt (${user.length} chars); ${plan.parts.length} parts.`);
     process.exit(0);
   }
 

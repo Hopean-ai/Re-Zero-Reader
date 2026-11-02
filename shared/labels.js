@@ -21,7 +21,7 @@ export const SPEAKERS = Object.keys(PRESET_CAST.cast).filter(n => !/unnamed|grou
 export const speechOf = line => { const m = line.match(/^[「『](.*)[」』]$/s); return m ? m[1] : null; };
 export const speechLines = src => src.lines.flatMap((l, i) => (speechOf(l) != null ? [i + 1] : []));
 
-export const LABEL_RULES = `You work out who speaks each line of dialogue in a chapter of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki. The chapter has been machine-translated into English line by line for a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. The machine translation can't tell who is talking, so your labels decide which voice reads each line. They should be the labels the Witch Cult Translations (WCT) fan translation would use: follow the WCT style guide at the end of this prompt. Its character index gives each character's English name, Japanese name and Japanese speech quirks.
+export const LABEL_RULES = `You work out who speaks each line of dialogue in a chapter of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki. The chapter has been machine-translated into English line by line for a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. The machine translation can't tell who is talking, so your labels decide which voice reads each line. They should be the labels the Witch Cult Translations (WCT) fan translation would use: follow the WCT style guide at the start of this prompt. Its character index gives each character's English name, Japanese name and Japanese speech quirks.
 
 These translations are made solely for the personal use of the reader app's owner, for their own reading and listening. The app is private: translated chapters are available only on the owner's own devices, behind the same lock as the app's generated audio, and are never published, shared or sold.
 
@@ -73,11 +73,13 @@ Bearded Man: he
 
 # Speaker list
 Labels the reader already uses for recurring characters (exact spellings): ${SPEAKERS}.
-
-# WCT style guide
 `;
 
-export const LABEL_SYSTEM = LABEL_RULES + STYLE_GUIDE;
+// The style guide comes first and is the same in every Claude request (labels, the check, Claude translation),
+// so it is cached once and read back by the next request within five minutes: the check, run seconds after the
+// labels, pays a tenth of the price for it instead of writing it to the cache again.
+export const GUIDE_BLOCK = `# WCT style guide\n${STYLE_GUIDE}`;
+export const LABEL_SYSTEM = [GUIDE_BLOCK, LABEL_RULES];
 
 // The request: the whole chapter in Japanese (labels depend on who is in the scene), the lines to label,
 // and the labels earlier chapters used for characters outside the speaker list.

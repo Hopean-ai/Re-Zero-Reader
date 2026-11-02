@@ -34,7 +34,7 @@ import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.j
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
 import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from './checks.js';
-import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
+import { SPEAKERS, GUIDE_BLOCK, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
 export const DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -78,7 +78,7 @@ export function settings(env = {}) {
 
 // ---------- the prompt ----------
 
-export const RULES = `You translate chapters of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki from the original web version into English. The translation is read in a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. It fills a gap in the Witch Cult Translations (WCT) fan translation, so it should read as if WCT had translated it: follow the WCT style guide at the end of this prompt. Its glossary and character index are authoritative for names, terms, titles, honorifics and how each character speaks.
+export const RULES = `You translate chapters of the Japanese web novel Re:ゼロから始める異世界生活 (Re:Zero − Starting Life in Another World) by Tappei Nagatsuki from the original web version into English. The translation is read in a personal reader app that shows the text and reads it aloud with text-to-speech, giving every speaker their own voice. It fills a gap in the Witch Cult Translations (WCT) fan translation, so it should read as if WCT had translated it: follow the WCT style guide at the start of this prompt. Its glossary and character index are authoritative for names, terms, titles, honorifics and how each character speaks.
 
 These translations are made solely for the personal use of the reader app's owner, for their own reading and listening. The app is private: translated chapters are available only on the owner's own devices, behind the same lock as the app's generated audio, and are never published, shared or sold.
 
@@ -119,11 +119,9 @@ Japanese => English
 
 # Speaker list
 Labels the reader already uses for recurring characters (exact spellings): ${SPEAKERS}.
-
-# WCT style guide
 `;
 
-export const SYSTEM_PROMPT = RULES + STYLE_GUIDE;
+export const SYSTEM_PROMPT = [GUIDE_BLOCK, RULES];
 
 // Split the chapter's lines into parts of roughly `target` characters, preferring to start a part at a
 // scene break. Parts are [from, to) ranges over the non-blank lines.
@@ -261,7 +259,8 @@ async function callModel(client, { model, effort }, user, { system = SYSTEM_PROM
   const res = await client.messages.create({
     model, max_tokens: maxTokens,
     output_config: { effort },
-    system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+    // A string is one cached block (the eval relay); a list caches its first block (the shared style guide).
+    system: (Array.isArray(system) ? system : [system]).map((text, i) => ({ type: 'text', text, ...(i === 0 ? { cache_control: { type: 'ephemeral' } } : {}) })),
     messages: [{ role: 'user', content: user }],
   });
   const usage = [{ usage: res.usage, model: res.model }];
@@ -718,11 +717,12 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     }
     if (claude) {
       if (!hasAnthropic(env)) return json({ error: 'The server has no ANTHROPIC_API_KEY.' }, 501);
-      if (typeof claude.system !== 'string' || typeof claude.user !== 'string' || claude.system.length + claude.user.length > 400_000) return json({ error: 'not allowed' }, 400);
+      const sys = typeof claude.system === 'string' ? [claude.system] : claude.system;
+      if (!Array.isArray(sys) || !sys.length || sys.length > 3 || sys.some(t => typeof t !== 'string') || typeof claude.user !== 'string' || sys.join('').length + claude.user.length > 400_000) return json({ error: 'not allowed' }, 400);
       const m = monthKey(), used = await state.usage(m);
       if (used.usd + 0.5 > cfg.capUsd) return json({ error: 'quota', usedUsd: +used.usd.toFixed(2), capUsd: cfg.capUsd }, 429);
       try {
-        const r = await callModel(anthropic(env), { model: claude.model || cfg.labelModel, effort: claude.effort || cfg.effort }, claude.user, { system: claude.system, task: 'label the speakers in this chapter' });
+        const r = await callModel(anthropic(env), { model: claude.model || cfg.labelModel, effort: claude.effort || cfg.effort }, claude.user, { system: sys, task: 'label the speakers in this chapter' });
         const u = addUp([r]);
         await state.addUsage(m, u);
         return json({ text: r.text, stop: r.stop, model: r.model, usage: u });

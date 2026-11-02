@@ -197,7 +197,9 @@ mid-chapter (Petelgeuse in a girl's body, Patrasche as "he"). A correction is ap
 the line, and never to a speaker label; the corrections are stored (`<job>/checks.json`), so reassembling keeps them. A
 decline stands and the chapter keeps DeepL's text; a failure is retried by the next two requests, then the chapter is
 finished without the check. Tested on seven of the most violent chapters (Arc 3 ch. 57–74, Arc 10 ch. 37) with no
-declines. About $0.10 a chapter with the style guide cached, $0.20 without (Haiku 5.5: about $0.01, slightly less
+declines. About $0.10 a chapter: the style guide is the first, cached block of every Claude request (`GUIDE_BLOCK` in
+`shared/labels.js`, rules after it), so the check, seconds after the labels, reads it from the cache instead of
+writing it again (the cache lasts 5 minutes, and chapters are usually opened 15–20 minutes apart) (Haiku 5.5: about $0.01, slightly less
 thorough). `MTL_CHECK=off` turns it off; `MTL_CHECK_MODEL` and `MTL_CHECK_EFFORT` change the model and effort;
 `node scripts/mtl.mjs recheck <id…> | --all [--model claude-haiku-5-5]` checks finished chapters again.
 

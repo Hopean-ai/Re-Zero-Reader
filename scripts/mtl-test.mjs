@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
 import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter } from '../shared/mtl.js';
-import { speechLines, parseLabels, applyLabels, labelOpenedSpeech, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM } from '../shared/labels.js';
+import { speechLines, parseLabels, applyLabels, labelOpenedSpeech, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM, GUIDE_BLOCK } from '../shared/labels.js';
 import { deeplPart, polish, wordless, speechText, repairSpeech, dropAddedQuotes, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
 import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
@@ -434,7 +434,7 @@ test('speaker labels: which lines, reading the reply, putting them on the lines'
   const counts = countLabels({ 'Young Soldier': 1 }, { 2: 'Emilia', 3: '???', 5: '-', 7: 'Young Soldier', 8: 'Bearded Man' });
   assert.deepEqual(counts, { 'Young Soldier': 2, Emilia: 1, 'Bearded Man': 1 });
   assert.deepEqual(knownLabels(counts), ['Young Soldier', 'Bearded Man']);     // speaker-list names aren't repeated
-  assert.match(LABEL_SYSTEM, /only line numbers, speaker labels and pronouns/);
+  assert.match(LABEL_SYSTEM[1], /only line numbers, speaker labels and pronouns/);
 });
 
 test('settings: labels only for DeepL with an Anthropic key', () => {
@@ -454,8 +454,10 @@ test('labelChapter: one request on the Japanese; a decline stands', async () => 
   const req = client.calls[0];
   assert.equal(req.model, 'claude-sonnet-5-5');
   assert.equal(req.fallbacks, undefined);
-  assert.equal(req.system[0].text, LABEL_SYSTEM);
+  assert.deepEqual(req.system.map(b => b.text), LABEL_SYSTEM);
+  assert.equal(req.system[0].text, GUIDE_BLOCK);                           // the shared style guide first, cached
   assert.deepEqual(req.system[0].cache_control, { type: 'ephemeral' });
+  assert.equal(req.system[1].cache_control, undefined);
   // A refusal, or a reply with no labels: declined, after one request.
   const refusal = fakeClient([{ stop: 'refusal', details: { category: 'general_harms' } }]);
   const d1 = await labelChapter({ client: refusal, cfg, arc: 10, src: LSRC });
@@ -749,7 +751,7 @@ test('check: fixes parsed and applied only where they match once, never to the s
 });
 
 test('API, DeepL + Anthropic key: after the last part Claude checks names and pronouns; recheck can use another model', async () => {
-  const log = [], restore = stubDeepL(log, body => /proofread the names/.test(body.system[0].text)
+  const log = [], restore = stubDeepL(log, body => /proofread the names/.test(body.system.at(-1).text)
     ? { text: '<fixes>\n[4] EN(彼女は笑った。) → She laughed.\n</fixes>' }
     : { text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' });
   try {
@@ -761,9 +763,11 @@ test('API, DeepL + Anthropic key: after the last part Claude checks names and pr
     assert.deepEqual([r.body.status, r.body.stage, r.body.done, r.body.total], ['running', 'check', 2, 3]);
     r = await translate();                                                  // the check, then the chapter
     assert.equal(r.body.status, 'done');
-    const checks = asked(log).filter(x => /proofread the names/.test(x.body.system[0].text));
+    const checks = asked(log).filter(x => /proofread the names/.test(x.body.system.at(-1).text));
     assert.equal(checks.length, 1);
     assert.equal(checks[0].body.model, 'claude-sonnet-5-5');
+    const label = asked(log).find(x => /work out who speaks/.test(x.body.system.at(-1).text));
+    assert.deepEqual(checks[0].body.system[0], label.body.system[0]);    // same cached prefix as the label request
     assert.match(checks[0].body.messages[0].content, /Emilia \(エミリア\): she[\s\S]*\[4\]\nJP: 彼女は笑った。\nEN: EN\(彼女は笑った。\)/);
     kv.set('toc:v7:p6', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
