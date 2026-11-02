@@ -21,6 +21,8 @@
 //   eval <arc> <chapter> [--variant doc|lines|doc-q|doc-qi | --opts '{json}'] [--parts N] [--labels]
 //                                     DeepL translation (and Claude's speaker labels with --labels), compared
 //                                     with the English: chrF, coverage, names, speaker-label agreement
+//   eval … --engine google|azure|aws  the same with another translation service instead of DeepL
+//   eval … --check                    with Claude's name and pronoun check on the result
 //   eval-set [same flags] [--chapters 4:10,6:40]
 //                                     the same over the evaluation set (Arc 3, 4, 7, 8, 9, 10) or the chapters given
 //
@@ -40,7 +42,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseIndexPage, parseEpisode, storyEpisodes, episodeUrl, indexPageUrl, NAROU_API, PER_PAGE } from '../shared/syosetu.js';
-import { planParts, translatePart, assemble, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
+import { otherPart } from '../shared/mt-others.js';
+import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from '../shared/checks.js';
+import { planParts, translatePart, assemble, assembleLines, makeClient, settings, partPrompt, SYSTEM_PROMPT } from '../shared/mtl.js';
 import { deeplPart, DEEPL_INSTRUCTIONS, ENGINE_VERSION, glossaryEntries } from '../shared/deepl.js';
 import { LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, speechLines } from '../shared/labels.js';
 import { classifyBlock, isSeparator } from '../shared/parse.js';
@@ -179,7 +183,7 @@ async function judgeChapter(dir, src, parts, chapter, refSegs, res) {
   return { lines: v.length, items: items.length, major, minor, majorRate: +(major / Math.max(1, v.length)).toFixed(3), minorRate: +(minor / Math.max(1, v.length)).toFixed(3), tags, usd: got.usage?.usd ?? 0, scores };
 }
 
-async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, pronouns: withPronouns = false, labelEffort = null, judge = false, quiet = false } = {}) {
+async function serverEval(arc, num, { variant = 'doc', opts = null, parts: partsWanted = null, labels: withLabels = false, pronouns: withPronouns = false, labelEffort = null, judge = false, quiet = false, engine = 'deepl', check = false } = {}) {
   const dir = path.join(root, '.routine', 'mtl-eval', `a${arc}-c${num}`);
   await fs.mkdir(dir, { recursive: true });
   const { entry, ref } = await reference(arc, num);
@@ -199,19 +203,39 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
   }
   const pronouns = withPronouns && lab && !lab.declined ? parseCast(lab.text) : null;
   if (pronouns) o = { ...o, instructions: [...(o.instructions ?? []), ...pronounInstructions(pronouns, 10 - (o.instructions?.length ?? 0))] };
-  const st = await api('GET', '/mtl/status');
-  if (!st.ok) fail(st.body.error);
   const plan = { parts: planParts(src.lines, settings({}).partChars) };
   const upto = partsWanted ? Math.min(+partsWanted, plan.parts.length) : plan.parts.length;
-  const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o };
-  // Cached per variant, engine version and glossary.
-  const engine = ENGINE_VERSION + glossaryEntries();
-  const tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o) + engine)}`;
-  const parts = [];
-  for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `deepl-${tag}-p${k}.json`), () => deeplPart({ d, src, plan, k })));
+  let parts = [], tag;
+  if (engine === 'deepl') {
+    const st = await api('GET', '/mtl/status');
+    if (!st.ok) fail(st.body.error);
+    const d = { key: st.body.deepl?.free ? 'relay:fx' : 'relay', fetch: relayFetch, opts: o };
+    // Cached per variant, engine version and glossary.
+    tag = `${opts ? 'custom' : variant}-${hash(JSON.stringify(o) + ENGINE_VERSION + glossaryEntries())}`;
+    for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `deepl-${tag}-p${k}.json`), () => deeplPart({ d, src, plan, k })));
+  } else {
+    // Google, Azure or Amazon, through the server's keys (shared/mt-others.js).
+    tag = engine;
+    const translate = async lines => { const r = await api('POST', '/mtl/eval', { mt: { engine, lines } }); if (!r.ok) throw new Error(r.body.error ?? `HTTP ${r.status}`); return r.body.lines; };
+    for (let k = 0; k < upto; k++) parts.push(await cached(path.join(dir, `${engine}-p${k}.json`), () => otherPart({ translate, src, plan, k, engine })));
+  }
   let labeled = null;
-  if (withLabels) labeled = { status: lab.declined ? 'declined' : 'done', labels: lab.declined ? {} : parseLabels(lab.text, want), usage: lab.usage, model: lab.model ?? null, want: want.length };
+  if (withLabels) labeled = { status: lab.declined ? 'declined' : 'done', labels: lab.declined ? {} : parseLabels(lab.text, want), cast: lab.declined ? [] : parseCast(lab.text), usage: lab.usage, model: lab.model ?? null, want: want.length };
   const partial = { ...src, lines: src.lines.slice(0, plan.parts[upto - 1].to) };
+  // --check: Claude's name and pronoun check on the finished lines, as the server runs it (shared/checks.js).
+  if (check) {
+    const user = checkPrompt({ src: partial, lines: assembleLines(partial, parts, labeled), cast: labeled?.cast ?? [] });
+    const got = await cached(path.join(dir, `check-${hash(CHECK_SYSTEM.join('') + user)}.json`), async () => {
+      const r = await api('POST', '/mtl/eval', { claude: { system: CHECK_SYSTEM, user, model: 'claude-sonnet-5-5', effort: 'high' } });
+      if (!r.ok) throw new Error(r.body.error ?? `HTTP ${r.status}`);
+      return { text: r.body.text, usage: r.body.usage };
+    });
+    const merged = Object.assign({}, ...parts.map(p => p.lines));
+    const { lines: fixed, applied } = applyFixes(merged, parseFixes(got.text) ?? []);
+    if (!quiet) console.log(`  check: ${applied} fixes, $${(got.usage?.usd ?? 0).toFixed(3)}`);
+    parts = [{ ...parts[0], lines: fixed, usage: parts.reduce((u, p) => ({ ...u, input: u.input + (p.usage?.input ?? 0) }), { ...parts[0].usage, input: 0 }) }];
+    tag += '-checked';
+  }
   const chapter = await assemble({ id: `eval--a${arc}-c${num}`, arc, url: src.url, host: 'ncode.syosetu.com', jp: { num } }, partial, parts, {}, labeled);
   // With --parts, compare against the matching share of the reference only.
   const share = partial.lines.join('').length / src.lines.join('').length;
@@ -338,8 +362,9 @@ if (cmd === 'status') {
   }
 
 } else if (cmd === 'eval-set' || (cmd === 'eval' && !args.includes('--claude'))) {
+  const engine = flag(args, '--engine', 'deepl'), check = has(args, '--check');
   const opts = flag(args, '--opts'), variant = flag(args, '--variant', 'doc'), parts = flag(args, '--parts'), labels = has(args, '--labels'), judge = has(args, '--judge'), pronouns = has(args, '--pronouns'), labelEffort = flag(args, '--label-effort'), chapters = flag(args, '--chapters');
-  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, labelEffort };
+  const o = { variant, opts: opts ? JSON.parse(opts) : null, parts, labels, judge, pronouns, labelEffort, engine, check };
   if (cmd === 'eval') { const arc = +args[0], num = +args[1]; if (!arc || !num) fail('usage: eval <arc> <chapter> [flags]'); await serverEval(arc, num, o); process.exit(0); }
   const rows = [];
   // --chapters 4:10,6:40 runs those instead of the evaluation set (e.g. chapters kept out of the tuning).

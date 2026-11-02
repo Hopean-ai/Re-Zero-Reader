@@ -253,6 +253,7 @@ node scripts/mtl.mjs sources                # hand the server every MTL chapter'
 node scripts/new-chapters.mjs --translate   # WCT posts and Japanese episodes from the last 24 h; translate the new MTL ones
 node scripts/mtl.mjs reassemble mtl--a3-c55 # rebuild a finished chapter from its stored parts after a fix
 node scripts/mtl.mjs recheck --all --model claude-haiku-5-5  # check names and pronouns again on finished chapters
+node scripts/mtl.mjs eval-set --chapters 4:10,6:40 --engine google --labels --check --judge  # another service (google, azure, aws; keys GOOGLE_TRANSLATE_KEY, AZURE_TRANSLATOR_KEY/REGION, AWS_ACCESS_KEY_ID/SECRET_ACCESS_KEY/REGION) vs WCT
 node scripts/mtl.mjs eval 10 24 --parts 1 --labels --pronouns --label-effort high --judge   # DeepL + Claude's reading on a chapter WCT did
 node scripts/mtl.mjs eval-set --labels --pronouns --label-effort high --judge             # the same over the evaluation set
 ANTHROPIC_API_KEY=… node scripts/mtl.mjs eval 10 26 --claude [--parts 2]           # the Claude engine, locally

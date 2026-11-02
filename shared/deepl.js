@@ -150,7 +150,7 @@ async function pruneGlossaries(d, keep) {
 }
 
 // Ruby: keep the base text (an emphasis-dot ruby carries no words).
-const plain = l => l.replace(/《[^》]*》/g, '');
+export const plain = l => l.replace(/《[^》]*》/g, '');
 const escXml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const unescXml = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 // A translated speech line without the quotes DeepL put around it.

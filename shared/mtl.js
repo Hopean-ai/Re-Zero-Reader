@@ -17,7 +17,7 @@
 //                                   {reassemble: true} rebuilds a finished chapter from its stored parts;
 //                                   {recheck: true, checkModel?} runs the name and pronoun check again
 //   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
-//   POST /api/mtl/eval              relay for `scripts/mtl.mjs eval`: DeepL / Claude requests with the server's
+//   POST /api/mtl/eval              relay for `scripts/mtl.mjs eval`: DeepL / Claude / other MT requests with the server's
 //                                   keys, to check the translator against existing translations (owner only)
 //
 // Storage: blobs in R2 (env.AUDIO) under mtl/<id>/ — src.json (the Japanese lines), <job>/plan.json,
@@ -33,6 +33,7 @@ import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_L
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
+import { ENGINES, translateLines } from './mt-others.js';
 import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from './checks.js';
 import { SPEAKERS, GUIDE_BLOCK, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
@@ -695,7 +696,15 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   // Relay for scripts/mtl.mjs eval: the translator's DeepL and Claude requests, made with the server's keys
   // so the keys never leave it. Nothing is stored; Claude's cost counts toward the monthly budget.
   if (path === '/api/mtl/eval' && request.method === 'POST') {
-    const { deepl, claude } = await request.json();
+    const { deepl, claude, mt } = await request.json();
+    // Other translation services, to compare with DeepL: {mt: {engines: true}} says which have keys,
+    // {mt: {engine, lines}} translates a part's Japanese lines.
+    if (mt) {
+      if (mt.engines) return json(Object.fromEntries(Object.entries(ENGINES).map(([k, e]) => [k, e.ready(env)])));
+      if (!Array.isArray(mt.lines) || mt.lines.length > 400 || mt.lines.some(l => typeof l !== 'string') || mt.lines.join('').length > 12000) return json({ error: 'not allowed' }, 400);
+      try { return json({ lines: await translateLines(mt.engine, env, mt.lines) }); }
+      catch (e) { return json({ error: String(e.message ?? e) }, e.status ?? 502); }
+    }
     if (deepl) {
       if (!env.DEEPL_API_KEY) return json({ error: 'The server has no DEEPL_API_KEY.' }, 501);
       const d = { key: env.DEEPL_API_KEY, base: deeplBase(env.DEEPL_API_KEY, env), kv: env.CACHE };

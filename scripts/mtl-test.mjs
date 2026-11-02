@@ -15,6 +15,7 @@ import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
 import { parseFixes, applyFixes } from '../shared/checks.js';
+import { otherPart } from '../shared/mt-others.js';
 
 test('kanji and full-width numbers', () => {
   assert.equal(kanjiNumber('一'), 1);
@@ -779,4 +780,14 @@ test('API, DeepL + Anthropic key: after the last part Claude checks names and pr
     kv.set('toc:v7:p6', toc);
     assert.equal((await call(env, '/api/chapter/mtl--a10-c2')).body.segments.at(-1).text, 'She laughed.');
   } finally { restore(); }
+});
+
+test('other services: a part in DeepL\'s shape (speech as [text], scene breaks kept, wordless speech without the service)', async () => {
+  const src = { title: '第十章１　『朝』', lines: ['今日は晴《は》れだった。', '「本当に？」', '△▼△▼△▼△', '「――っ」', '彼女は笑った。'] };
+  const sent = [];
+  const translate = async lines => { sent.push(lines); return lines.map(l => (l === '朝' ? 'Morning' : l === '本当に？' || l === '「本当に？」' ? '"Really?"' : `EN(${l})`)); };
+  const part = await otherPart({ translate, src, plan: { parts: [{ from: 0, to: 5 }] }, k: 0, engine: 'google' });
+  assert.deepEqual(part.lines, { 1: 'EN(今日は晴れだった。)', 2: '[Really?]', 3: '△▼△▼△▼△', 4: '[――Hk.]', 5: 'EN(彼女は笑った。)' });
+  assert.deepEqual(sent[0], ['今日は晴れだった。', '「本当に？」', '彼女は笑った。']);   // ruby dropped, quotes kept for context
+  assert.equal(part.title, 'Morning');
 });
