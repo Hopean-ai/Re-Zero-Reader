@@ -256,10 +256,10 @@ export function makeClient(env) {
 }
 
 // One request to the requested model only: no server-side fallback to another model if it declines.
-async function callModel(client, { model, effort }, user, { system = SYSTEM_PROMPT, task } = {}) {
+async function callModel(client, { model, effort }, user, { system = SYSTEM_PROMPT, task, maxTokens = 16000 } = {}) {
   if (client.mock) return mockReply(user);
   const res = await client.messages.create({
-    model, max_tokens: 16000,
+    model, max_tokens: maxTokens,
     output_config: { effort },
     system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: user }],
@@ -368,7 +368,7 @@ function labelEstimate(cfg, src) {
 export async function checkChapter({ client, model, effort, src, lines, cast = [] }) {
   const task = 'check the names and pronouns in this chapter';
   let r;
-  try { r = await callModel(client, { model, effort }, checkPrompt({ src, lines, cast }), { system: CHECK_SYSTEM, task }); }
+  try { r = await callModel(client, { model, effort }, checkPrompt({ src, lines, cast }), { system: CHECK_SYSTEM, task, maxTokens: 21000 }); }
   catch (e) {
     if (e.declined) return { status: 'declined', fixes: [], usage: addUp(e.calls ?? []), model, reason: e.message };
     throw e;
@@ -611,14 +611,14 @@ async function labelStep({ env, cfg, state, store, row, plan, base, entry, src, 
 // The name and pronoun check of a DeepL chapter, like labelStep: skipped when it is off or the budget can't
 // cover it; a failure other than a decline fails the request, and after three tries the chapter is put
 // together without it. `model` overrides the configured one (scripts/mtl.mjs recheck --model).
-async function checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast, model = cfg.checkModel }) {
+async function checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast, model = cfg.checkModel, effort = cfg.checkEffort }) {
   const skip = reason => ({ status: 'skipped', reason, fixes: [], usage: ZERO(), model: null });
   if (!hasAnthropic(env)) return skip('no ANTHROPIC_API_KEY');
   const m = monthKey(), used = await state.usage(m);
   if (used.usd + checkEstimate(model, src) > cfg.capUsd) return skip(`the monthly budget is used up ($${used.usd.toFixed(2)} of $${cfg.capUsd})`);
   let checked;
   try {
-    checked = await checkChapter({ client: anthropic(env), model, effort: cfg.checkEffort, src, lines, cast });
+    checked = await checkChapter({ client: anthropic(env), model, effort, src, lines, cast });
   } catch (e) {
     const u = addUp(e.calls ?? []);
     if (u.calls) { await state.addUsage(m, u); row.cost = (row.cost ?? 0) + u.usd; await state.update(id, { cost: row.cost }); }
@@ -736,7 +736,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {
-    const { id, restart = false, relabel = false, reassemble = false, recheck = false, checkModel = null } = await request.json();
+    const { id, restart = false, relabel = false, reassemble = false, recheck = false, checkModel = null, checkEffort = null } = await request.json();
     const { value: toc } = await getToc();
     const idx = toc.chapters.findIndex(c => c.id === id);
     const entry = toc.chapters[idx];
@@ -764,7 +764,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
           const row = { ...(await state.get(id)) };
           plan.checkTries = 0;
           const lines = assembleLines(src, parts, labeled);
-          try { checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [], model }); }
+          try { checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [], model, effort: ['low', 'medium', 'high'].includes(checkEffort) ? checkEffort : cfg.checkEffort }); }
           catch (e) { return json({ ...progress(await state.get(id)), status: 'done', error: String(e.message ?? e), stage: 'check' }, e.status ?? 502); }
           await store.put(`${base}/checks.json`, { ...checked, at: new Date().toISOString() });
           costUsd = +(costUsd + checked.usage.usd).toFixed(4);
