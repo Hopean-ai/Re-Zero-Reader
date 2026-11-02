@@ -189,6 +189,18 @@ shows an **Add speaker labels** button (`node scripts/mtl.mjs relabel <id…>` d
 (the style guide in the prompt is cached), counted against `MTL_MONTHLY_USD`. `MTL_LABELS=off` turns it off;
 `MTL_LABEL_MODEL` and `MTL_LABEL_EFFORT` (default `high`) change the model and effort.
 
+**Claude's name and pronoun check** (`shared/checks.js`). After the last DeepL part, one more Claude request (Sonnet 5.5, high
+effort) reads every Japanese line next to its English, with the cast from Claude's reading, and replies with small
+corrections only (`[49] I was taken aback → he was taken aback`), never the chapter's text. DeepL's commonest slips are
+narration in the first person (about 4% of narration lines: "I" for Subaru) and a character's gender changing
+mid-chapter (Petelgeuse in a girl's body, Patrasche as "he"). A correction is applied only where its words occur once in
+the line, and never to a speaker label; the corrections are stored (`<job>/checks.json`), so reassembling keeps them. A
+decline stands and the chapter keeps DeepL's text; a failure is retried by the next two requests, then the chapter is
+finished without the check. Tested on seven of the most violent chapters (Arc 3 ch. 57–74, Arc 10 ch. 37) with no
+declines. About $0.10 a chapter with the style guide cached, $0.20 without (Haiku 5.5: about $0.01, slightly less
+thorough). `MTL_CHECK=off` turns it off; `MTL_CHECK_MODEL` and `MTL_CHECK_EFFORT` change the model and effort;
+`node scripts/mtl.mjs recheck <id…> | --all [--model claude-haiku-5-5]` checks finished chapters again.
+
 **Checking it against WCT** (Oct 2026, `scripts/mtl.mjs eval-set`, through the deployed server's keys): the first part
 of eight chapters WCT translated (Arc 3 ch. 13, Arc 4 ch. 5, Arc 7 ch. 48, Arc 8 ch. 30, Arc 9 ch. 50, Arc 10 ch.
 24–26), about 740 lines. Besides chrF against WCT, Claude rated every translated line against the Japanese
@@ -234,6 +246,7 @@ node scripts/mtl.mjs relabel mtl--a3-c55    # DeepL chapter left without speaker
 node scripts/mtl.mjs sources                # hand the server every MTL chapter's Japanese (syosetu blocks the server)
 node scripts/new-chapters.mjs --translate   # WCT posts and Japanese episodes from the last 24 h; translate the new MTL ones
 node scripts/mtl.mjs reassemble mtl--a3-c55 # rebuild a finished chapter from its stored parts after a fix
+node scripts/mtl.mjs recheck --all --model claude-haiku-5-5  # check names and pronouns again on finished chapters
 node scripts/mtl.mjs eval 10 24 --parts 1 --labels --pronouns --label-effort high --judge   # DeepL + Claude's reading on a chapter WCT did
 node scripts/mtl.mjs eval-set --labels --pronouns --label-effort high --judge             # the same over the evaluation set
 ANTHROPIC_API_KEY=… node scripts/mtl.mjs eval 10 26 --claude [--parts 2]           # the Claude engine, locally

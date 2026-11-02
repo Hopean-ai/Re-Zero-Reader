@@ -10,6 +10,8 @@
 //   translate <id…> --restart         translate those chapters again (like Translate again in the reader)
 //   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
 //   reassemble <id…>                  rebuild finished chapters from their stored parts (after a fix to assembly)
+//   recheck <id…> | --all [--model m] run Claude's name and pronoun check again on finished DeepL chapters
+//                                     (default model: the server's MTL_CHECK_MODEL)
 //   sources [<id…>]                   hand the server the Japanese text of machine-translation chapters (all by
 //                                     default; syosetu turns the server away, this machine can still reach it)
 //
@@ -277,6 +279,16 @@ if (cmd === 'status') {
   for (const id of args) {
     const r = await api('POST', '/mtl/translate', { id, reassemble: true });
     console.log(`${id}: ${r.ok ? `rebuilt (${r.body.title})` : `${r.body.error ?? `HTTP ${r.status}`}`}`);
+  }
+
+} else if (cmd === 'recheck') {
+  const model = flag(args, '--model'), all = has(args, '--all');
+  const ids = all ? (await api('GET', '/mtl/status')).body.chapters.filter(c => c.status === 'done').map(c => c.id) : args;
+  if (!ids.length) fail('usage: recheck <id…> | --all [--model claude-haiku-5-5]');
+  for (const id of ids) {
+    const r = await api('POST', '/mtl/translate', { id, recheck: true, ...(model ? { checkModel: model } : {}) });
+    const c = r.body.check;
+    console.log(`${id}: ${r.ok ? `${c.status}${c.status === 'done' ? `, ${c.fixes} fixes` : ''} (${c.model ?? '-'})${c.reason ? ` ${c.reason}` : ''}` : r.body.error ?? `HTTP ${r.status}`}`);
   }
 
 } else if (cmd === 'translate' || cmd === 'relabel') {

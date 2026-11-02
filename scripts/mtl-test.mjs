@@ -14,6 +14,7 @@ import { deeplPart, polish, wordless, speechText, repairSpeech, dropAddedQuotes,
 import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
+import { parseFixes, applyFixes } from '../shared/checks.js';
 
 test('kanji and full-width numbers', () => {
   assert.equal(kanjiNumber('一'), 1);
@@ -211,8 +212,8 @@ function memoryEnv(extra = {}) {
   const AUDIO = { put: async (k, v) => r2.set(k, String(v)), get: async k => r2.has(k) ? { text: async () => r2.get(k) } : null, head: async k => r2.has(k) ? {} : null, list: async () => ({ objects: [] }) };
   const prev = { id: 'wct--prev', arc: 10, title: 'Chapter 1: Before', url: 'https://witchculttranslation.com/prev/', host: 'witchculttranslation.com', kind: 'wp-wct', order: 0 };
   const mtl = { id: 'mtl--a10-c2', arc: 10, title: 'Chapter 2: 朝', url: 'https://ncode.syosetu.com/n2267be/2/', host: 'ncode.syosetu.com', kind: 'mtl', order: 1, jp: { episode: 2, title: SRC.title, num: 2 } };
-  kv.set('toc:v4:p3', JSON.stringify({ count: 2, chapters: [prev, mtl], replaced: { 'mtl--a10-c1': 'wct--prev' } }));
-  kv.set('ch:v4:wct--prev', JSON.stringify({ ...prev, segments: [{ i: 0, type: 'dialogue', speaker: 'Subaru', text: 'See you.' }] }));
+  kv.set('toc:v7:p6', JSON.stringify({ count: 2, chapters: [prev, mtl], replaced: { 'mtl--a10-c1': 'wct--prev' } }));
+  kv.set('ch:v7:wct--prev', JSON.stringify({ ...prev, segments: [{ i: 0, type: 'dialogue', speaker: 'Subaru', text: 'See you.' }] }));
   r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ episode: 2, url: mtl.url, title: SRC.title, lines: SRC.lines }));
   return { env: { CACHE, AUDIO, MTL_PROVIDER: 'mock', ...extra }, kv, r2 };
 }
@@ -223,15 +224,15 @@ const call = async (env, p, { body, code } = {}) => {
 
 test('API: pending → translate → finished chapter; owner only; replaced chapters redirect', async () => {
   const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1' });
-  const toc = kv.get('toc:v4:p3');
+  const toc = kv.get('toc:v7:p6');
   let r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.status, 202);
   assert.equal(r.body.mtl.status, 'new');
   assert.match(r.cc, /private/);
   for (let i = 0; i < 5 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' }, code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.body.status, 'done');
-  assert.equal(kv.has('toc:v4:p3'), false);              // the reading list is rebuilt to pick up the English title
-  kv.set('toc:v4:p3', toc);                              // (stand in for the rebuild: these tests stay offline)
+  assert.equal(kv.has('toc:v7:p6'), false);              // the reading list is rebuilt to pick up the English title
+  kv.set('toc:v7:p6', toc);                              // (stand in for the rebuild: these tests stay offline)
   r = await call(env, '/api/chapter/mtl--a10-c2', { code: 'AAAA-BBBB-CCCC' });
   assert.equal(r.status, 200);
   assert.equal(r.body.tocTitle, 'Chapter 2: Mock Title');
@@ -260,9 +261,9 @@ test('API: the owner can hand over the Japanese text when syosetu blocks the ser
 
 test('API: Translate again runs a new job to the end while the old translation keeps being served', async () => {
   const { env, kv, r2 } = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PART_CHARS: '1500' });
-  const toc = kv.get('toc:v4:p3');
+  const toc = kv.get('toc:v7:p6');
   r2.set('mtl/mtl--a10-c2/src.json', JSON.stringify({ title: SRC.title, lines: Array.from({ length: 60 }, (_, i) => `行${i}。`.repeat(20)) }));
-  const run = async restart => { let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart } }); for (let i = 0; i < 10 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } }); kv.set('toc:v4:p3', toc); return r; };
+  const run = async restart => { let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart } }); for (let i = 0; i < 10 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } }); kv.set('toc:v7:p6', toc); return r; };
   assert.equal((await run(false)).body.status, 'done');
   const first = JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job;
   let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', restart: true } });
@@ -395,7 +396,7 @@ test('API with only DEEPL_API_KEY: translates, and a chapter Claude declined bec
   const log = [], restore = stubDeepL(log);
   try {
     const { env, kv } = memoryEnv({ ALLOW_OPEN_AUDIO: '1', MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx' });
-    const toc = kv.get('toc:v4:p3');
+    const toc = kv.get('toc:v7:p6');
     await call(env, '/api/mtl/status');                                     // creates the tables
     const { stateStore } = await import('../shared/mtl.js');
     await stateStore(env).update('mtl--a10-c2', { job: 'p1-old', status: 'declined', error: 'declined' });
@@ -405,7 +406,7 @@ test('API with only DEEPL_API_KEY: translates, and a chapter Claude declined bec
     for (let i = 0; i < 5 && r.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
     assert.equal(r.body.status, 'done');
     assert.equal(r.body.labels, undefined);                                 // no Anthropic key: no label step
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
     assert.equal(r.status, 200);
     assert.equal(r.body.mtl.model, 'deepl');
@@ -483,7 +484,8 @@ test('assembled DeepL chapter with speaker labels', async () => {
   assert.deepEqual([ch.mtl.usage.usd, ch.mtl.usage.calls], [0.07, 3]);
 });
 
-const LABEL_ENV = { ALLOW_OPEN_AUDIO: '1', MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx', ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_BASE_URL: 'https://claude.test' };
+const CHECK_ENV = { ALLOW_OPEN_AUDIO: '1', MTL_PROVIDER: '', DEEPL_API_KEY: 'k:fx', ANTHROPIC_API_KEY: 'test-key', ANTHROPIC_BASE_URL: 'https://claude.test' };
+const LABEL_ENV = { ...CHECK_ENV, MTL_CHECK: 'off' };   // these tests are about the labels; the check has its own
 const asked = log => log.filter(x => x.url.startsWith('https://claude.test/'));
 
 const deeplDocs = log => log.filter(x => x.url.endsWith('/v2/translate') && x.body.tag_handling === 'xml');
@@ -492,7 +494,7 @@ test('API, DeepL + Anthropic key: Claude reads the chapter first; DeepL gets the
   const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' }));
   try {
     const { env, kv, r2 } = memoryEnv(LABEL_ENV);
-    const toc = kv.get('toc:v4:p3');
+    const toc = kv.get('toc:v7:p6');
     let r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });            // step 1: Claude's reading
     assert.deepEqual([r.body.stage, r.body.done, r.body.total, r.body.partsDone, r.body.partsTotal], ['translate', 1, 2, 0, 1]);
     assert.equal(asked(log).length, 1);
@@ -509,7 +511,7 @@ test('API, DeepL + Anthropic key: Claude reads the chapter first; DeepL gets the
     assert.match(doc.text[0], /<l i="2">「本当に？」<\/l>/);
     assert.ok(doc.custom_instructions.some(x => /Emilia she\/her/.test(x)));
     assert.ok(doc.custom_instructions.some(x => /エミリア → Emilia/.test(x)));
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
     const said = r.body.segments.find(x => x.type === 'dialogue');
     assert.deepEqual([said.speaker, said.text], ['Emilia', 'Really?']);
@@ -528,13 +530,13 @@ test('API: a labeling decline stands; the chapter is finished without labels', a
   const log = [], restore = stubDeepL(log, () => ({ text: 'I would rather not label this chapter.' }));
   try {
     const { env, kv } = memoryEnv(LABEL_ENV);
-    const toc = kv.get('toc:v4:p3');
+    const toc = kv.get('toc:v7:p6');
     let r;
     for (let i = 0; i < 4 && r?.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
     assert.equal(r.body.status, 'done');
     assert.equal(r.body.labels.status, 'declined');
     assert.equal(asked(log).length, 1);
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
     assert.equal(r.body.segments.find(x => x.type === 'dialogue').speaker, null);
     assert.match(r.body.mtl.labels.reason, /declined to label the speakers/);
@@ -549,7 +551,7 @@ test('API: failed labeling is tried three times, then DeepL goes on without; Add
   const log = [], restore = stubDeepL(log, () => (failing ? { status: 400 } : { text: '<labels>\n[2] Emilia\n</labels>' }));
   try {
     const { env, kv } = memoryEnv(LABEL_ENV);
-    const toc = kv.get('toc:v4:p3');
+    const toc = kv.get('toc:v7:p6');
     const translate = body => call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', ...body } });
     let r = await translate();
     assert.deepEqual([r.status, r.body.status, r.body.stage], [502, 'error', 'labels']);
@@ -560,14 +562,14 @@ test('API: failed labeling is tried three times, then DeepL goes on without; Add
     r = await translate();
     assert.deepEqual([r.body.status, r.body.labels.status], ['done', 'error']);
     assert.equal(deeplDocs(log)[0].body.ignore_tags, undefined);           // no speaker hints to give
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     assert.equal((await translate({ relabel: true })).status, 502);          // a failed relabel keeps the chapter as it was
     assert.equal((await call(env, '/api/mtl/status')).body.chapters[0].status, 'done');
     assert.equal((await call(env, '/api/chapter/mtl--a10-c2')).status, 200);
     failing = false;
     r = await translate({ relabel: true });
     assert.deepEqual([r.body.status, r.body.labels.status], ['done', 'done']);
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     r = await call(env, '/api/chapter/mtl--a10-c2');
     assert.equal(r.body.segments.find(x => x.type === 'dialogue').speaker, 'Emilia');
     assert.equal(log.filter(x => x.url.endsWith('/v2/translate')).length, 2);   // DeepL translated it once (lines + title)
@@ -709,12 +711,12 @@ test('API: reassemble rebuilds a finished chapter from its stored parts, without
   const log = [], restore = stubDeepL(log, () => ({ text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' }));
   try {
     const { env, kv, r2 } = memoryEnv(LABEL_ENV);
-    const toc = kv.get('toc:v4:p3');
+    const toc = kv.get('toc:v7:p6');
     const translate = body => call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', ...body } });
     await translate();
     let r = await translate();
     assert.equal(r.body.status, 'done');
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     assert.deepEqual((await call(env, '/api/chapter/mtl--a10-c2')).body.segments.find(x => x.type === 'dialogue').text, 'Really?');
     // A part stored in the broken form (before the fix), as the first live chapters were.
     const job = JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl.job;
@@ -724,9 +726,53 @@ test('API: reassemble rebuilds a finished chapter from its stored parts, without
     r = await translate({ reassemble: true });
     assert.deepEqual([r.body.status, r.body.reassembled], ['done', true]);
     assert.equal(log.length, calls);                                        // nothing asked of DeepL or Claude
-    kv.set('toc:v4:p3', toc);
+    kv.set('toc:v7:p6', toc);
     const said = (await call(env, '/api/chapter/mtl--a10-c2')).body.segments.find(x => x.type === 'dialogue');
     assert.deepEqual([said.speaker, said.text], ['Emilia', 'Really?']);
     assert.equal((await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c1', reassemble: true } })).status, 404);
+  } finally { restore(); }
+});
+
+// ---------- the name and pronoun check ----------
+test('check: fixes parsed and applied only where they match once, never to the speaker label', () => {
+  assert.equal(parseFixes('I would rather not.'), null);
+  assert.deepEqual(parseFixes('<fixes></fixes>'), []);
+  const fixes = parseFixes("<fixes>\n[1] I was taken aback → he was taken aback\n[2] Emilia → Ram\n[3] she's → he's\n[4] her → him\n[5] same → same\n</fixes>");
+  assert.equal(fixes.length, 4);
+  const lines = { 1: 'Honestly, I was taken aback.', 2: 'Emilia: [Emilia is here.]', 3: 'Subaru: [I think she’s fine.]', 4: 'She saw her and her friend.' };
+  const { lines: out, applied } = applyFixes(lines, fixes);
+  assert.equal(applied, 3);
+  assert.equal(out[1], 'Honestly, he was taken aback.');
+  assert.equal(out[2], 'Emilia: [Ram is here.]');                       // the label stays
+  assert.equal(out[3], 'Subaru: [I think he’s fine.]');                  // straight apostrophe matched the curly one
+  assert.equal(out[4], lines[4]);                                        // "her" occurs twice: skipped
+});
+
+test('API, DeepL + Anthropic key: after the last part Claude checks names and pronouns; recheck can use another model', async () => {
+  const log = [], restore = stubDeepL(log, body => /proofread the names/.test(body.system[0].text)
+    ? { text: '<fixes>\n[4] EN(彼女は笑った。) → She laughed.\n</fixes>' }
+    : { text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' });
+  try {
+    const { env, kv } = memoryEnv(CHECK_ENV);
+    const toc = kv.get('toc:v7:p6');
+    const translate = body => call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', ...body } });
+    let r = await translate();                                              // labels
+    r = await translate();                                                  // the DeepL part
+    assert.deepEqual([r.body.status, r.body.stage, r.body.done, r.body.total], ['running', 'check', 2, 3]);
+    r = await translate();                                                  // the check, then the chapter
+    assert.equal(r.body.status, 'done');
+    const checks = asked(log).filter(x => /proofread the names/.test(x.body.system[0].text));
+    assert.equal(checks.length, 1);
+    assert.equal(checks[0].body.model, 'claude-sonnet-5-5');
+    assert.match(checks[0].body.messages[0].content, /Emilia \(エミリア\): she[\s\S]*\[4\]\nJP: 彼女は笑った。\nEN: EN\(彼女は笑った。\)/);
+    kv.set('toc:v7:p6', toc);
+    r = await call(env, '/api/chapter/mtl--a10-c2');
+    assert.equal(r.body.segments.at(-1).text, 'She laughed.');
+    assert.deepEqual([r.body.mtl.check.status, r.body.mtl.check.fixes], ['done', 1]);
+    r = await translate({ recheck: true, checkModel: 'claude-haiku-5-5' });
+    assert.deepEqual([r.body.status, r.body.check.status], ['done', 'done']);
+    assert.equal(asked(log).at(-1).body.model, 'claude-haiku-5-5');
+    kv.set('toc:v7:p6', toc);
+    assert.equal((await call(env, '/api/chapter/mtl--a10-c2')).body.segments.at(-1).text, 'She laughed.');
   } finally { restore(); }
 });

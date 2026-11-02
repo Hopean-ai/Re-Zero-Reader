@@ -11,7 +11,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-02.1';
+export const APP_VERSION = '2026-11-02.2';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -314,10 +314,11 @@ function render() {
 function labelCredit(m = {}) {
   if (m.model !== 'deepl') return '';
   const l = m.labels;
-  if (l?.status === 'done') return ` Speaker labels by Claude${l.model ? ` (${esc(l.model)})` : ''}.`;
+  if (l?.status === 'done') return ` Speaker labels by Claude${l.model ? ` (${esc(l.model)})` : ''}.${checkCredit(m.check)}`;
   if (l?.status === 'declined') return ' Claude declined to label the speakers, so dialogue is read with the unnamed voice.';
   return ` No speaker labels${l?.reason ? ` (${esc(l.reason)})` : ''}. <button class="small" id="mtlRelabel">Add speaker labels</button>`;
 }
+const checkCredit = c => (c?.status === 'done' ? ` Names and pronouns checked by Claude (${c.fixes} ${c.fixes === 1 ? 'fix' : 'fixes'}).` : '');
 const endNav = () => `<div class="endnav">
     <button class="btn" data-go="${esc(prevIdOf(chapter) ?? '')}" ${prevIdOf(chapter) ? '' : 'disabled'}>‹ Previous</button>
     <button class="btn primary" data-go="${esc(nextIdOf(chapter) ?? '')}" ${nextIdOf(chapter) ? '' : 'disabled'}>Next chapter ›</button></div>`;
@@ -469,6 +470,7 @@ function renderPending() {
   else if (m.status === 'error' || m.status === 'quota') { msg = `The translation stopped: ${m.error ?? 'unknown error'}`; retry = true; }
   else if (m.status === 'busy') msg = `Another device is translating this chapter${total ? ` (part ${Math.min(done + 1, total)} of ${total})` : ''}…`;
   else if (m.stage === 'labels') msg = 'Claude is reading the chapter: who says each line, and each character’s pronouns…';
+  else if (m.stage === 'check') msg = 'Claude is checking the names and pronouns against the Japanese…';
   else if (m.partsTotal) msg = `Translating part ${Math.min((m.partsDone ?? 0) + 1, m.partsTotal)} of ${m.partsTotal}…`;
   else msg = total ? `Translating part ${Math.min(done + 1, total)} of ${total}…` : 'Starting the translation…';
   $('#reader').innerHTML = `<h1>${esc(chapter.tocTitle || chapter.title)}</h1>

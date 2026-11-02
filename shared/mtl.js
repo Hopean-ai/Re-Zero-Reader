@@ -14,7 +14,8 @@
 //   GET  /api/chapter/mtl--…        the translated chapter, or 202 {mtl: {status, done, total}} (owner only)
 //   POST /api/mtl/translate {id}    do the next piece of work on that chapter (at most one part), owner only;
 //                                   {relabel: true} redoes speaker labels that were skipped or failed;
-//                                   {reassemble: true} rebuilds a finished chapter from its stored parts
+//                                   {reassemble: true} rebuilds a finished chapter from its stored parts;
+//                                   {recheck: true, checkModel?} runs the name and pronoun check again
 //   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
 //   POST /api/mtl/eval              relay for `scripts/mtl.mjs eval`: DeepL / Claude requests with the server's
 //                                   keys, to check the translator against existing translations (owner only)
@@ -32,6 +33,7 @@ import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_L
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
+import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from './checks.js';
 import { SPEAKERS, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
 export const MTL_PROMPT_VERSION = 'p1';
@@ -64,6 +66,10 @@ export function settings(env = {}) {
     // Claude's reading of a chapter for DeepL: high effort agreed with WCT's speaker labels more often
     // (88% vs 85% on the evaluation set) for about $0.08 a chapter.
     labelEffort: env.MTL_LABEL_EFFORT || 'high',
+    // After DeepL: Claude checks the names and pronouns against the Japanese (shared/checks.js).
+    check: engine === 'deepl' && env.MTL_PROVIDER !== 'mock' && hasAnthropic(env) && env.MTL_CHECK !== 'off',
+    checkModel: env.MTL_CHECK_MODEL || DEFAULT_MODEL,
+    checkEffort: env.MTL_CHECK_EFFORT || 'high',
     effort: env.MTL_EFFORT || 'medium',
     partChars: Math.max(1500, Math.min(12000, +(env.MTL_PART_CHARS ?? 4500))),
     capUsd: +(env.MTL_MONTHLY_USD ?? DEFAULT_CAP_USD),
@@ -354,6 +360,31 @@ function labelEstimate(cfg, src) {
   return (32000 * i * 1.25 + src.lines.join('').length * 1.2 * i + (8000 + speechLines(src).length * 12) * o) / 1e6;
 }
 
+// ---------- name and pronoun check (DeepL chapters) ----------
+
+// One Claude request over the chapter's Japanese and English (shared/checks.js). Returns {status: 'done' |
+// 'declined', fixes: [{n, old, new}], usage, model, reason?}. A refusal, or a reply without <fixes>, is a
+// decline: it stands and the chapter keeps DeepL's text. Other failures throw with the usage in e.calls.
+export async function checkChapter({ client, model, effort, src, lines, cast = [] }) {
+  const task = 'check the names and pronouns in this chapter';
+  let r;
+  try { r = await callModel(client, { model, effort }, checkPrompt({ src, lines, cast }), { system: CHECK_SYSTEM, task }); }
+  catch (e) {
+    if (e.declined) return { status: 'declined', fixes: [], usage: addUp(e.calls ?? []), model, reason: e.message };
+    throw e;
+  }
+  const calls = [r], fixes = parseFixes(r.text);
+  if (!fixes) {
+    if (r.stop === 'max_tokens') throw Object.assign(new Error('the name and pronoun check was cut off'), { status: 502, calls });
+    return { status: 'declined', fixes: [], usage: addUp(calls), model: r.model, reason: declined(r.text || 'empty reply', calls, task).message };
+  }
+  return { status: 'done', fixes, usage: addUp(calls), model: r.model };
+}
+function checkEstimate(model, src) {
+  const [i, o] = PRICES[model] ?? PRICES[DEFAULT_MODEL];
+  return (45000 * i * 1.25 + src.lines.join('').length * 2.5 * i + 8000 * o) / 1e6;
+}
+
 // ---------- assembling a chapter ----------
 
 export function mtlHeading(entry, enTitle) {
@@ -363,24 +394,32 @@ export function mtlHeading(entry, enTitle) {
   return { title: `Arc ${entry.arc}, ${kind} – “${enTitle}”`, tocTitle: `${kind}: ${enTitle}` };
 }
 
-// `labeled`: the speaker-label step's result for a DeepL chapter (labelChapter), or null.
-export async function assemble(entry, src, parts, meta = {}, labeled = null) {
+// The finished English lines ({n: text}) before the name and pronoun check: parts repaired, speaker labels on.
+export function assembleLines(src, parts, labeled = null) {
   let lines = {};
   for (const p of parts) for (const [n, l] of Object.entries(p.lines)) lines[n] = dropAddedQuotes(repairSpeech(l), src.lines[n - 1]);
   if (labeled) lines = labelOpenedSpeech(applyLabels(lines, labeled.labels), src, labeled.labels);
+  return lines;
+}
+
+// `labeled`: the speaker-label step's result for a DeepL chapter (labelChapter), or null; `checked`: the
+// name and pronoun check's result (checkChapter), or null.
+export async function assemble(entry, src, parts, meta = {}, labeled = null, checked = null) {
+  let lines = assembleLines(src, parts, labeled), applied = 0;
+  if (checked?.fixes?.length) ({ lines, applied } = applyFixes(lines, checked.fixes));
   const blocks = src.lines.map((l, i) => ({ tag: 'p', text: isSeparator(l) ? '※ ※ ※' : lines[i + 1] }));
   const segments = blocksToSegments(blocks).map((s, i) => ({ ...s, i }));
   const enTitle = parts.find(p => p.title)?.title || src.title.match(/『(.*)』/)?.[1] || src.title;
   const { title, tocTitle } = mtlHeading(entry, enTitle);
   const usage = ZERO();
-  for (const p of labeled ? [...parts, labeled] : parts) for (const k of Object.keys(usage)) usage[k] += p.usage?.[k] ?? 0;
+  for (const p of [...parts, labeled, checked].filter(Boolean)) for (const k of Object.keys(usage)) usage[k] += p.usage?.[k] ?? 0;
   usage.usd = +usage.usd.toFixed(4);
   const labels = labeled && { status: labeled.status, model: labeled.model ?? null, count: Object.values(labeled.labels ?? {}).filter(l => l !== '-').length, ...(labeled.reason ? { reason: labeled.reason } : {}) };
   return {
     id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle,
     sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     sourceModified: null, fetchedAt: new Date().toISOString(),
-    mtl: { model: parts[0]?.model ?? null, promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...meta },
+    mtl: { model: parts[0]?.model ?? null, promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...(checked ? { check: { status: checked.status, model: checked.model ?? null, fixes: applied, ...(checked.reason ? { reason: checked.reason } : {}) } } : {}), ...meta },
     contentHash: await contentHash(segments),
     stats: summarize(segments),
     segments,
@@ -526,7 +565,7 @@ async function source(env, entry, fetchText) {
 const row0Declined = (row, cfg) => row?.status === 'declined' && cfg.engine !== 'claude';
 
 // Units of work in a job: its parts, plus the speaker-label step for DeepL.
-const steps = plan => plan.parts.length + (plan.labels ? 1 : 0);
+const steps = plan => plan.parts.length + (plan.labels ? 1 : 0) + (plan.check ? 1 : 0);
 
 // Why a finished chapter's speaker labels can't be redone ('done' when there's nothing to redo), or null.
 function noRelabel(finished, cfg) {
@@ -569,6 +608,33 @@ async function labelStep({ env, cfg, state, store, row, plan, base, entry, src, 
   return labeled;
 }
 
+// The name and pronoun check of a DeepL chapter, like labelStep: skipped when it is off or the budget can't
+// cover it; a failure other than a decline fails the request, and after three tries the chapter is put
+// together without it. `model` overrides the configured one (scripts/mtl.mjs recheck --model).
+async function checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast, model = cfg.checkModel }) {
+  const skip = reason => ({ status: 'skipped', reason, fixes: [], usage: ZERO(), model: null });
+  if (!hasAnthropic(env)) return skip('no ANTHROPIC_API_KEY');
+  const m = monthKey(), used = await state.usage(m);
+  if (used.usd + checkEstimate(model, src) > cfg.capUsd) return skip(`the monthly budget is used up ($${used.usd.toFixed(2)} of $${cfg.capUsd})`);
+  let checked;
+  try {
+    checked = await checkChapter({ client: anthropic(env), model, effort: cfg.checkEffort, src, lines, cast });
+  } catch (e) {
+    const u = addUp(e.calls ?? []);
+    if (u.calls) { await state.addUsage(m, u); row.cost = (row.cost ?? 0) + u.usd; await state.update(id, { cost: row.cost }); }
+    plan.checkTries = (plan.checkTries ?? 0) + 1;
+    await store.put(`${base}/plan.json`, plan);
+    const why = String(e.error?.error?.message ?? e.message ?? e).slice(0, 240);
+    if (e.status === 401 || e.status === 403 || /credit balance|billing/i.test(why)) return skip(`the Anthropic API refused: ${why}`);
+    if (plan.checkTries < 3) throw Object.assign(new Error(`Checking names and pronouns failed: ${why}`), { status: 502, stage: 'check' });
+    return { status: 'error', reason: `the check request failed: ${why}`, fixes: [], usage: ZERO(), model: null };
+  }
+  await state.addUsage(m, checked.usage);
+  row.cost = (row.cost ?? 0) + checked.usage.usd;
+  await state.update(id, { cost: row.cost });
+  return checked;
+}
+
 // ---------- routes ----------
 
 // Translations are locked behind cloud voice access: the same owner check as generated audio.
@@ -593,7 +659,8 @@ export async function mtlChapter(request, env, entry, { prevId, nextId }) {
   // Where the job is: Claude reading the chapter (labels and pronouns, the first step), or DeepL's parts.
   const plan = row?.job ? await blobs(env).get(`mtl/${entry.id}/${row.job}/plan.json`) : null;
   const read = plan?.labels ? !!(await blobs(env).get(`mtl/${entry.id}/${row.job}/labels.json`)) : true;
-  const where = plan ? { stage: read ? 'translate' : 'labels', partsDone: Math.max(0, (row.done ?? 0) - (plan.labels && read ? 1 : 0)), partsTotal: plan.parts.length } : {};
+  const partsDone = plan ? Math.min(plan.parts.length, Math.max(0, (row.done ?? 0) - (plan.labels && read ? 1 : 0))) : 0;
+  const where = plan ? { stage: !read ? 'labels' : plan.check && partsDone === plan.parts.length ? 'check' : 'translate', partsDone, partsTotal: plan.parts.length } : {};
   return json({
     id: entry.id, order: entry.order, arc: entry.arc, title: entry.title, tocTitle: entry.title, sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     segments: [], stats: summarize([]), prevId, nextId,
@@ -669,7 +736,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {
-    const { id, restart = false, relabel = false, reassemble = false } = await request.json();
+    const { id, restart = false, relabel = false, reassemble = false, recheck = false, checkModel = null } = await request.json();
     const { value: toc } = await getToc();
     const idx = toc.chapters.findIndex(c => c.id === id);
     const entry = toc.chapters[idx];
@@ -678,7 +745,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     const progress = row => ({ id, status: row?.status ?? 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null });
     // Put a finished chapter together again from its stored parts and labels (no DeepL or Claude calls), so
     // fixes to assembly reach chapters already translated.
-    if (reassemble) {
+    if (reassemble || recheck) {
       const finished = await store.get(`mtl/${id}/chapter.json`);
       if (!finished?.mtl?.job) return json({ error: `${id} isn't translated yet` }, 409);
       if (!(await state.lock(id))) return json({ ...progress(await state.get(id)), status: 'busy', retryAfter: 15 });
@@ -689,10 +756,23 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         for (let k = 0; k < (plan?.parts.length ?? 0); k++) { const p = await store.get(`${base}/p${k}.json`); if (!p) break; parts.push(p); }
         if (!plan || !src || parts.length !== plan.parts.length) return json({ error: `the stored parts of ${id} are incomplete` }, 409);
         const labeled = plan.labels ? await store.get(`${base}/labels.json`) : null;
-        const chapter = await assemble(entry, src, parts, { job, costUsd: finished.mtl.costUsd ?? 0 }, labeled);
+        let checked = await store.get(`${base}/checks.json`), costUsd = finished.mtl.costUsd ?? 0;
+        // Check names and pronouns again (or for the first time, on a chapter translated before the check).
+        if (recheck) {
+          if (finished.mtl.model !== 'deepl') return json({ error: `${id} wasn't translated by DeepL` }, 409);
+          const model = checkModel && PRICES[checkModel] ? checkModel : cfg.checkModel;
+          const row = { ...(await state.get(id)) };
+          plan.checkTries = 0;
+          const lines = assembleLines(src, parts, labeled);
+          try { checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [], model }); }
+          catch (e) { return json({ ...progress(await state.get(id)), status: 'done', error: String(e.message ?? e), stage: 'check' }, e.status ?? 502); }
+          await store.put(`${base}/checks.json`, { ...checked, at: new Date().toISOString() });
+          costUsd = +(costUsd + checked.usage.usd).toFixed(4);
+        }
+        const chapter = await assemble(entry, src, parts, { job, costUsd }, labeled, checked);
         await store.put(`mtl/${id}/chapter.json`, chapter);
         await onDone?.(id);
-        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, reassembled: true });
+        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, ...(recheck ? { check: chapter.mtl.check } : { reassembled: true }) });
       } finally { await state.unlock(id); }
     }
     if (!restart) {
@@ -718,7 +798,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       const src = await source(env, entry, fetchText);
       let plan = await store.get(`${base}/plan.json`);
       if (!plan) {
-        plan = { parts: planParts(src.lines, cfg.partChars), terms: {}, labels: cfg.labels, createdAt: Date.now() };
+        plan = { parts: planParts(src.lines, cfg.partChars), terms: {}, labels: cfg.labels, check: cfg.check, createdAt: Date.now() };
         await store.put(`${base}/plan.json`, plan);
         await state.update(id, { parts: steps(plan), status: 'running' });
       }
@@ -734,8 +814,10 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
       // so that DeepL can be told who says each line and which pronouns each character takes.
       const labelsKey = `${base}/labels.json`;
       let labeled = plan.labels && !redo ? await store.get(labelsKey) : null;
-      const stepsDone = () => parts.length + (labeled ? 1 : 0);
-      const more = () => ({ stage: plan.labels && !labeled ? 'labels' : 'translate', partsDone: parts.length, partsTotal: plan.parts.length });
+      const checksKey = `${base}/checks.json`;
+      let checked = plan.check ? await store.get(checksKey) : null, translated = false;
+      const stepsDone = () => parts.length + (labeled ? 1 : 0) + (checked ? 1 : 0);
+      const more = () => ({ stage: plan.labels && !labeled ? 'labels' : parts.length === plan.parts.length ? 'check' : 'translate', partsDone: parts.length, partsTotal: plan.parts.length });
       if (plan.labels && !labeled) {
         labeled = await labelStep({ env, cfg, state, store, row, plan, base, entry, src, id });
         await store.put(labelsKey, { ...labeled, at: new Date().toISOString() });
@@ -787,9 +869,17 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         await state.addUsage(m, part.usage);
         row.cost = (row.cost ?? 0) + part.usage.usd;
         await state.update(id, { done: stepsDone(), cost: row.cost, error: null, status: 'running' });
+        translated = true;
+      }
+      // DeepL chapters: Claude checks the names and pronouns, in a request of its own after the last part.
+      if (parts.length === plan.parts.length && plan.check && !checked) {
+        if (translated) return json({ ...progress(await state.get(id)), ...more() });
+        const lines = assembleLines(src, parts, labeled);
+        checked = await checkStep({ env, cfg, state, store, row, plan, base, src, id, lines, cast: labeled?.cast ?? [] });
+        await store.put(checksKey, { ...checked, at: new Date().toISOString() });
       }
       if (parts.length === plan.parts.length) {
-        const chapter = await assemble(entry, src, parts, { job: row.job, costUsd: +(row.cost ?? 0).toFixed(4) }, labeled);
+        const chapter = await assemble(entry, src, parts, { job: row.job, costUsd: +(row.cost ?? 0).toFixed(4) }, labeled, checked);
         await store.put(`mtl/${id}/chapter.json`, chapter);
         await store.put('mtl/terms.json', { ...(await store.get('mtl/terms.json') ?? {}), ...plan.terms });
         await state.update(id, { status: 'done', title: chapter.mtl.enTitle, parts: steps(plan), done: steps(plan), error: null });
