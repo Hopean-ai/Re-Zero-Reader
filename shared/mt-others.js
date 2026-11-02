@@ -11,6 +11,15 @@ import { plain, polish, speechText, wordless } from './deepl.js';
 
 const CHUNK_CHARS = 3000;                      // Amazon's limit is 10,000 bytes a request (3 bytes a kana/kanji)
 
+// Free characters a month (Amazon's only for the first 12 months: set MTL_AWS_FREE_CHARS=0 after that).
+// MTL_GOOGLE_FREE_CHARS, MTL_AZURE_FREE_CHARS and MTL_AWS_FREE_CHARS override them.
+export const FREE_CHARS = { google: 500_000, azure: 2_000_000, aws: 2_000_000 };
+export const freeChars = (env, name) => +(env[`MTL_${name.toUpperCase()}_FREE_CHARS`] ?? FREE_CHARS[name]);
+export const SERVICE_NAMES = { deepl: 'DeepL', google: 'Google Translate', azure: 'Microsoft Translator', aws: 'Amazon Translate' };
+// The order services are tried in, best first (the Oct/Nov 2026 comparison against WCT: DeepL 3.2% serious
+// errors, Google 5.8%, Azure 9.5%, Amazon 16.4%). MTL_SERVICES (e.g. "deepl,google") changes or narrows it.
+export const serviceOrder = env => (env.MTL_SERVICES || 'deepl,google,azure,aws').split(',').map(x => x.trim()).filter(x => SERVICE_NAMES[x]);
+
 export const ENGINES = {
   google: {
     ready: env => !!(env.GOOGLE_TRANSLATE_KEY || env.GOOGLE_TTS_KEY),

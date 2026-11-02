@@ -171,6 +171,19 @@ character allowance (1,000,000 on this key; a chapter is 10,000–25,000 charact
 shows the count); DeepL API Pro is $25 per million characters. Chapters Claude declined are translated by DeepL when
 opened. Without a DeepL key the Claude engine described above is used (`MTL_ENGINE=claude` forces it).
 
+**When DeepL runs out.** DeepL API Free's 1,000,000 characters turned out to be a one-time grant (used up 2026-11-02).
+Each part goes to the best service that still has free characters (`pickService` in `shared/mtl.js`): DeepL, then
+Google Cloud Translation (500,000 a month free), Microsoft Azure Translator (F0, 2,000,000 a month) and Amazon Translate
+(2,000,000 a month, first 12 months only) through `shared/mt-others.js`. The order is the comparison against WCT on Arc 4
+ch. 10, Arc 6 ch. 40 and Arc 10 ch. 22 (Claude rating every line against the Japanese): serious errors DeepL 3.2%,
+Google 5.8%, Azure 9.5%, Amazon 16.4%. A chapter stays with one service where its allowance covers the rest of it. The
+others' characters are counted in D1 (`mtl_service_usage`) and stop at 97% of the free amount, so nothing is billed;
+`MTL_SERVICES` changes the order, `MTL_GOOGLE_FREE_CHARS` / `MTL_AZURE_FREE_CHARS` / `MTL_AWS_FREE_CHARS` the amounts
+(set Amazon's to 0 after its first year). Keys: `GOOGLE_TRANSLATE_KEY` (or the voices' `GOOGLE_TTS_KEY` with the
+Cloud Translation API enabled), `AZURE_TRANSLATOR_KEY` + `AZURE_TRANSLATOR_REGION`, `AWS_ACCESS_KEY_ID` +
+`AWS_SECRET_ACCESS_KEY` + `AWS_REGION`. Only DeepL gets the glossary and pronoun hints; Claude's speaker labels and the
+name and pronoun check run whichever service translated. When every allowance is used up, the chapter stops with an error.
+
 **Claude's reading of the chapter** (`shared/labels.js`). When the server also has `ANTHROPIC_API_KEY`, a DeepL
 chapter starts with one Claude request (high effort) that reads the Japanese and answers with line numbers, speaker
 names, and each character's pronouns and Japanese name, never the book's text. DeepL then gets the pronouns and

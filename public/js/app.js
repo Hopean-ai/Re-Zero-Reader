@@ -11,7 +11,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-02.3';
+export const APP_VERSION = '2026-11-02.4';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -304,7 +304,7 @@ function render() {
   const link = text => `<a href="${esc(chapter.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">${esc(text)}</a>`;
   frag.push(`${endNav()}
     <p class="note" style="text-align:center">${chapter.kind === 'mtl'
-    ? `Machine translation by ${chapter.mtl?.model === 'deepl' ? 'DeepL' : `Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''}`} of the Japanese web novel (${link('ncode.syosetu.com')}), with names and terms from the Witch Cult Translations style guide.${labelCredit(chapter.mtl)} <button class="small" id="mtlRedo">Translate again</button>`
+    ? `Machine translation by ${SERVICE_NAMES[chapter.mtl?.model] ? (chapter.mtl.services ?? [chapter.mtl.model]).map(n => SERVICE_NAMES[n] ?? n).join(' and ') : `Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''}`} of the Japanese web novel (${link('ncode.syosetu.com')}), with names and terms from the Witch Cult Translations style guide.${labelCredit(chapter.mtl)} <button class="small" id="mtlRedo">Translate again</button>`
     : `Translation: ${link(chapter.host)}`}</p>`);
   root.innerHTML = frag.join('');
   elByPos = [...root.querySelectorAll('[data-p]')];
@@ -312,12 +312,14 @@ function render() {
 }
 // DeepL chapters: whether Claude labelled the speakers (and a way to try again when it couldn't).
 function labelCredit(m = {}) {
-  if (m.model !== 'deepl') return '';
+  if (!SERVICE_NAMES[m.model]) return '';
   const l = m.labels;
   if (l?.status === 'done') return ` Speaker labels by Claude${l.model ? ` (${esc(l.model)})` : ''}.${checkCredit(m.check)}`;
   if (l?.status === 'declined') return ' Claude declined to label the speakers, so dialogue is read with the unnamed voice.';
   return ` No speaker labels${l?.reason ? ` (${esc(l.reason)})` : ''}. <button class="small" id="mtlRelabel">Add speaker labels</button>`;
 }
+// Translation services a chapter can come from (DeepL first; the others when its allowance is used up).
+const SERVICE_NAMES = { deepl: 'DeepL', google: 'Google Translate', azure: 'Microsoft Translator', aws: 'Amazon Translate' };
 const checkCredit = c => (c?.status === 'done' ? ` Names and pronouns checked by Claude (${c.fixes} ${c.fixes === 1 ? 'fix' : 'fixes'}).` : '');
 const endNav = () => `<div class="endnav">
     <button class="btn" data-go="${esc(prevIdOf(chapter) ?? '')}" ${prevIdOf(chapter) ? '' : 'disabled'}>‹ Previous</button>

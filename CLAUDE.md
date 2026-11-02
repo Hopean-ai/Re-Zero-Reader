@@ -22,7 +22,8 @@ D1 (`sync` table: synced settings), R2 (generated audio; downloaded chapter page
   `shared/mtl-guide.js` (WCT style guide, regenerate with `node scripts/mtl-guide.mjs`). Engine: DeepL
   (`shared/deepl.js`) when the `DEEPL_API_KEY` Pages secret is set: Claude first reads the Japanese (`shared/labels.js`;
   replies with line numbers, speaker names and pronouns only; needs `ANTHROPIC_API_KEY`), then DeepL translates with that
-  as context, then Claude checks names and pronouns against the Japanese (`shared/checks.js`; small corrections only); else Claude (`ANTHROPIC_API_KEY`). No fallback model and no retry after a Claude decline. DeepL API Free
+  as context, then Claude checks names and pronouns against the Japanese (`shared/checks.js`; small corrections only); else Claude (`ANTHROPIC_API_KEY`). No fallback model and no retry after a Claude decline. When DeepL's free characters run out, parts fall through to Google, Azure, then Amazon
+  free tiers (`shared/mt-others.js`, README "When DeepL runs out"). DeepL API Free
   allows one glossary per account. Locked behind cloud voice access (same `OWNER_NS` check as audio).
   CLI `node scripts/mtl.mjs` (status / translate / relabel / reassemble / sources / eval / eval-set against WCT through
   the server's keys). syosetu blocks the server: `sources` hands it the Japanese from here;

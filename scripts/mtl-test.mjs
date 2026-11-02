@@ -791,3 +791,66 @@ test('other services: a part in DeepL\'s shape (speech as [text], scene breaks k
   assert.deepEqual(sent[0], ['今日は晴れだった。', '「本当に？」', '彼女は笑った。']);   // ruby dropped, quotes kept for context
   assert.equal(part.title, 'Morning');
 });
+
+test('API: when DeepL\'s allowance is used up the next service with free characters translates; its characters are counted', async () => {
+  const log = [], real = globalThis.fetch;
+  let deeplLeft = 0;
+  const restore = stubDeepL(log, body => /proofread the names/.test(body.system.at(-1).text) ? { text: '<fixes></fixes>' } : { text: '<labels>\n[2] Emilia\n</labels>\n<pronouns>\nEmilia (エミリア): she\n</pronouns>' });
+  const stubbed = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/v2/usage')) return new Response(JSON.stringify({ character_count: 1_000_000 - deeplLeft, character_limit: 1_000_000 }));
+    if (u.startsWith('https://translation.googleapis.com/')) {
+      const q = JSON.parse(init.body).q;
+      log.push({ url: u, q });
+      return new Response(JSON.stringify({ data: { translations: q.map(t => ({ translatedText: t.split('\n').map(l => (l === '「本当に？」' ? '"Really?"' : `G(${l})`)).join('\n') })) } }));
+    }
+    return stubbed(url, init);
+  };
+  try {
+    const { env, kv } = memoryEnv({ ...CHECK_ENV, GOOGLE_TRANSLATE_KEY: 'g' });
+    const toc = kv.get('toc:v7:p6');
+    let r;
+    for (let i = 0; i < 5 && r?.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    assert.equal(r.body.status, 'done');
+    assert.equal(log.filter(x => x.url.endsWith('/v2/translate')).length, 0);       // DeepL had nothing left: not asked
+    kv.set('toc:v7:p6', toc);
+    r = await call(env, '/api/chapter/mtl--a10-c2');
+    assert.deepEqual([r.body.mtl.model, r.body.mtl.services], ['google', ['google']]);
+    const said = r.body.segments.find(x => x.type === 'dialogue');
+    assert.deepEqual([said.speaker, said.text], ['Emilia', 'Really?']);
+    assert.equal(r.body.mtl.labels.status, 'done');
+    const st = (await call(env, '/api/mtl/status')).body;
+    const g = st.services.find(x => x.name === 'google');
+    assert.ok(g.used > 0 && g.limit === 500000);
+    // Every free allowance used up: the chapter stops with a clear error, nothing is sent anywhere.
+    const { env: env2 } = memoryEnv({ ...CHECK_ENV, GOOGLE_TRANSLATE_KEY: 'g', MTL_GOOGLE_FREE_CHARS: '0' });
+    for (let i = 0; i < 3 && r?.body.status !== 'quota'; i++) r = await call(env2, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    assert.equal(r.status, 429);
+    assert.match(r.body.error, /free allowance is used up/);
+  } finally { globalThis.fetch = stubbed; restore(); globalThis.fetch = real; }
+});
+
+test('API: DeepL running out partway through a part hands that part to the next service', async () => {
+  const log = [];
+  const restore = stubDeepL(log, body => /proofread the names/.test(body.system.at(-1).text) ? { text: '<fixes></fixes>' } : { text: '<labels>\n[2] Emilia\n</labels>' });
+  const stubbed = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/v2/translate')) { log.push({ url: u }); return new Response('{"message":"Quota exceeded"}', { status: 456 }); }
+    if (u.startsWith('https://api.cognitive.microsofttranslator.com/')) { log.push({ url: u }); return new Response(JSON.stringify(JSON.parse(init.body).map(x => ({ translations: [{ text: x.Text.split('\n').map(l => `A(${l})`).join('\n') }] })))); }
+    return stubbed(url, init);
+  };
+  try {
+    const { env, kv } = memoryEnv({ ...CHECK_ENV, AZURE_TRANSLATOR_KEY: 'a', MTL_SERVICES: 'deepl,azure' });
+    const toc = kv.get('toc:v7:p6');
+    let r;
+    for (let i = 0; i < 5 && r?.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
+    assert.equal(r.body.status, 'done');
+    assert.ok(log.some(x => x.url.endsWith('/v2/translate')) && log.some(x => x.url.includes('microsofttranslator')));
+    kv.set('toc:v7:p6', toc);
+    r = await call(env, '/api/chapter/mtl--a10-c2');
+    assert.equal(r.body.mtl.model, 'azure');
+    assert.equal(r.body.segments[0].text, 'A(今日は晴れだった。)');
+  } finally { globalThis.fetch = stubbed; restore(); }
+});

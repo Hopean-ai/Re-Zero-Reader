@@ -33,7 +33,7 @@ import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_L
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
-import { ENGINES, translateLines } from './mt-others.js';
+import { ENGINES, translateLines, otherPart, freeChars, serviceOrder, SERVICE_NAMES } from './mt-others.js';
 import { CHECK_SYSTEM, checkPrompt, parseFixes, applyFixes } from './checks.js';
 import { SPEAKERS, GUIDE_BLOCK, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
@@ -254,6 +254,30 @@ export function makeClient(env) {
   return anthropic(env);
 }
 
+// Chapters translated by a translation service (DeepL, or the services after it), not by Claude.
+export const byService = model => !!SERVICE_NAMES[model];
+
+// The translation service for the next part: the best one (serviceOrder) that still has room in its free
+// allowance for the rest of the chapter, so a chapter stays with one service where it can; else the best with
+// room for this part. The service already in use keeps the chapter while this part fits. DeepL's allowance is
+// DeepL's own count (a Pro key has no limit: it is paid, within MTL_MONTHLY_USD); the others' are counted here
+// per month. Returns null when every allowance is used up.
+async function pickService({ env, state, plan, partChars, restChars, skip = [] }) {
+  const m = monthKey(), counted = await state.serviceUsage(m);
+  const room = {};
+  for (const name of serviceOrder(env)) {
+    if (skip.includes(name)) continue;
+    if (name === 'deepl') {
+      if (!env.DEEPL_API_KEY) continue;
+      const u = await deeplUsage(env);
+      room.deepl = u?.limit ? u.limit - u.used : u?.error ? 0 : Infinity;
+    } else if (ENGINES[name].ready(env)) room[name] = Math.floor(freeChars(env, name) * 0.97) - (counted[name] ?? 0);
+  }
+  const names = Object.keys(room);
+  if (plan.service && room[plan.service] >= partChars) return plan.service;
+  return names.find(n => room[n] >= restChars) ?? names.find(n => room[n] >= partChars) ?? null;
+}
+
 // One request to the requested model only: no server-side fallback to another model if it declines.
 async function callModel(client, { model, effort }, user, { system = SYSTEM_PROMPT, task, maxTokens = 16000 } = {}) {
   if (client.mock) return mockReply(user);
@@ -419,7 +443,7 @@ export async function assemble(entry, src, parts, meta = {}, labeled = null, che
     id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle,
     sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     sourceModified: null, fetchedAt: new Date().toISOString(),
-    mtl: { model: parts[0]?.model ?? null, promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...(checked ? { check: { status: checked.status, model: checked.model ?? null, fixes: applied, ...(checked.reason ? { reason: checked.reason } : {}) } } : {}), ...meta },
+    mtl: { model: parts[0]?.model ?? null, ...(parts.some(p => p.model !== parts[0]?.model) || parts[0]?.model !== 'deepl' && byService(parts[0]?.model) ? { services: [...new Set(parts.map(p => p.model))] } : {}), promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...(checked ? { check: { status: checked.status, model: checked.model ?? null, fixes: applied, ...(checked.reason ? { reason: checked.reason } : {}) } } : {}), ...meta },
     contentHash: await contentHash(segments),
     stats: summarize(segments),
     segments,
@@ -454,6 +478,7 @@ export function stateStore(env) {
         parts INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0, error TEXT, cost REAL NOT NULL DEFAULT 0,
         lock_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`).run();
       await db.prepare('CREATE TABLE IF NOT EXISTS mtl_usage (month TEXT PRIMARY KEY, usd REAL NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0)').run();
+      await db.prepare('CREATE TABLE IF NOT EXISTS mtl_service_usage (month TEXT NOT NULL, service TEXT NOT NULL, chars INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (month, service))').run();
       ready = true;
     };
     return {
@@ -474,6 +499,9 @@ export function stateStore(env) {
       },
       async unlock(id) { await init(); await db.prepare('UPDATE mtl_chapters SET lock_until = 0 WHERE id = ?').bind(id).run(); },
       async usage(m) { await init(); return await db.prepare('SELECT usd, input, output, calls FROM mtl_usage WHERE month = ?').bind(m).first() ?? { usd: 0, input: 0, output: 0, calls: 0 }; },
+      // Characters sent to each translation service other than DeepL this month: {google: n, …}.
+      async serviceUsage(m) { await init(); return Object.fromEntries((await db.prepare('SELECT service, chars FROM mtl_service_usage WHERE month = ?').bind(m).all()).results.map(r => [r.service, r.chars])); },
+      async addServiceChars(m, service, n) { await init(); await db.prepare('INSERT INTO mtl_service_usage (month, service, chars) VALUES (?, ?, ?) ON CONFLICT (month, service) DO UPDATE SET chars = chars + excluded.chars').bind(m, service, n).run(); },
       async addUsage(m, u) {
         await init();
         await db.prepare(`INSERT INTO mtl_usage (month, usd, input, output, calls) VALUES (?, ?, ?, ?, ?) ON CONFLICT (month) DO UPDATE SET
@@ -492,6 +520,8 @@ export function stateStore(env) {
     async lock(id) { const now = Date.now(); if ((mem.get(id) ?? 0) > now) return false; mem.set(id, now + LOCK_MS); return true; },
     async unlock(id) { mem.delete(id); },
     async usage(m) { return JSON.parse((kv && await kv.get('mtl:usage:' + m)) || 'null') ?? { usd: 0, input: 0, output: 0, calls: 0 }; },
+    async serviceUsage(m) { return JSON.parse((kv && await kv.get('mtl:svc:' + m)) || '{}'); },
+    async addServiceChars(m, service, n) { const u = await this.serviceUsage(m); u[service] = (u[service] ?? 0) + n; await kv?.put('mtl:svc:' + m, JSON.stringify(u), { expirationTtl: 400 * 24 * 3600 }); },
     async addUsage(m, u) {
       const cur = await this.usage(m);
       const next = { usd: cur.usd + u.usd, input: cur.input + u.input + u.cacheRead + u.cacheWrite, output: cur.output + u.output, calls: cur.calls + u.calls };
@@ -570,7 +600,7 @@ const steps = plan => plan.parts.length + (plan.labels ? 1 : 0) + (plan.check ? 
 // Why a finished chapter's speaker labels can't be redone ('done' when there's nothing to redo), or null.
 function noRelabel(finished, cfg) {
   const s = finished.mtl?.labels?.status;
-  if (finished.mtl?.model !== 'deepl' || !finished.mtl?.job || s === 'done') return 'done';
+  if (!byService(finished.mtl?.model) || !finished.mtl?.job || s === 'done') return 'done';
   if (s === 'declined') return 'Claude declined to label the speakers in this chapter, and that stands.';
   if (!cfg.labels) return 'Speaker labels need DeepL as the engine and an ANTHROPIC_API_KEY on the server (and MTL_LABELS not set to off).';
   return null;
@@ -690,7 +720,8 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     const m = monthKey();
     return json({ month: m, usage: await state.usage(m), capUsd: cfg.capUsd, model: cfg.model, effort: cfg.effort,
       engine: cfg.engine, labels: cfg.labels, labelModel: cfg.labels ? cfg.labelModel : null, configured: configured(env),
-      deepl: await deeplUsage(env), chapters: await state.all() });
+      deepl: await deeplUsage(env), chapters: await state.all(),
+      services: await (async () => { const u = await state.serviceUsage(m); return serviceOrder(env).filter(n => n !== 'deepl').map(n => ({ name: n, ready: ENGINES[n].ready(env), used: u[n] ?? 0, limit: freeChars(env, n) })); })() });
   }
 
   // Relay for scripts/mtl.mjs eval: the translator's DeepL and Claude requests, made with the server's keys
@@ -768,7 +799,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         let checked = await store.get(`${base}/checks.json`), costUsd = finished.mtl.costUsd ?? 0;
         // Check names and pronouns again (or for the first time, on a chapter translated before the check).
         if (recheck) {
-          if (finished.mtl.model !== 'deepl') return json({ error: `${id} wasn't translated by DeepL` }, 409);
+          if (!byService(finished.mtl.model)) return json({ error: `${id} wasn't translated by a translation service` }, 409);
           const model = checkModel && PRICES[checkModel] ? checkModel : cfg.checkModel;
           const row = { ...(await state.get(id)) };
           plan.checkTries = 0;
@@ -840,7 +871,17 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         const k = parts.length;
         const m = monthKey(), used = await state.usage(m);
         const partChars = src.lines.slice(plan.parts[k].from, plan.parts[k].to).join('').length;
-        const estimate = client.deepl ? deeplEstimate(client.deepl.key, partChars) : 0.15 + (partChars * 1.6 * (PRICES[cfg.model] ?? PRICES[DEFAULT_MODEL])[1]) / 1e6;
+        // DeepL chapters: the best translation service with free characters left (DeepL, then Google, Azure, Amazon).
+        let service = null;
+        if (client.deepl) {
+          const restChars = src.lines.slice(plan.parts[k].from).join('').length;
+          service = await pickService({ env, state, plan, partChars, restChars });
+          if (!service) {
+            await state.update(id, { status: 'error', error: 'Every translation service’s free allowance is used up for this month (DeepL, Google, Microsoft, Amazon).' });
+            return json({ ...progress(await state.get(id)), status: 'quota', error: 'Every translation service’s free allowance is used up for this month.' }, 429);
+          }
+        }
+        const estimate = service === 'deepl' ? deeplEstimate(client.deepl.key, partChars) : service ? 0 : 0.15 + (partChars * 1.6 * (PRICES[cfg.model] ?? PRICES[DEFAULT_MODEL])[1]) / 1e6;
         if (used.usd + estimate > cfg.capUsd) {
           await state.update(id, { status: 'error', error: `Monthly translation budget reached ($${used.usd.toFixed(2)} of $${cfg.capUsd}).` });
           return json({ ...progress(await state.get(id)), status: 'quota', error: 'quota', usedUsd: +used.usd.toFixed(2), capUsd: cfg.capUsd }, 429);
@@ -857,8 +898,21 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         }
         const hints = labeled?.status === 'done' ? { cast: labeled.cast, pronouns: labeled.pronouns } : {};
         let part;
+        const viaOther = name => otherPart({ translate: lines => translateLines(name, env, lines), src, plan, k, engine: name });
         try {
-          part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail, hints });
+          if (service && service !== 'deepl') part = await viaOther(service);
+          else {
+            try { part = await translatePart({ client, cfg, arc: entry.arc, src, plan, k, done, terms, prevChapterTail, hints }); }
+            catch (e) {
+              // DeepL ran out partway: go on with the next service that has room.
+              if (e.code !== 'quota' || !service) throw e;
+              service = await pickService({ env, state, plan: {}, partChars, restChars: partChars, skip: ['deepl'] });
+              if (!service) throw Object.assign(new Error('Every translation service’s free allowance is used up for this month.'), { status: 429 });
+              part = await viaOther(service);
+            }
+          }
+          if (service && service !== 'deepl') await state.addServiceChars(m, service, part.usage.input);
+          if (service) plan.service = service;
         } catch (e) {
           if (e.calls) { const u = addUp(e.calls); await state.addUsage(m, u); await state.update(id, { cost: (row.cost ?? 0) + u.usd }); row.cost = (row.cost ?? 0) + u.usd; }
           if (e.tooLong && plan.parts[k].to - plan.parts[k].from > 8) {
