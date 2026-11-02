@@ -125,6 +125,10 @@ Japanese web novel ([ncode.syosetu.com/n2267be](https://ncode.syosetu.com/n2267b
 (`claude-sonnet-5-5`), following the Witch Cult Translations style guide. The result is stored, so each chapter is
 translated once and every device reads the same text. When a translator publishes the chapter, the reading list
 switches to their translation automatically and a saved position on the machine translation moves there.
+Translations run in groups: the chapter that triggers one and the untranslated chapters right after it in reading
+order, up to five (`MTL_GROUP` in `public/js/app.js`), one after another. Back to back, each chapter's Claude requests
+read the style guide the previous chapter left in the 5-minute prompt cache instead of writing it again (about $0.16 a
+chapter instead of $0.23); the cost is paying for chapters further ahead that may never be read.
 
 - **Finding gaps** (`shared/syosetu.js`): the syosetu index (cached per page; only the last page is refetched when
   the Narou API reports a new episode) is matched against the English list: numbered chapters by number, interludes

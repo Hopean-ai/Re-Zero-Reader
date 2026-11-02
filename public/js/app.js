@@ -11,7 +11,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-02.2';
+export const APP_VERSION = '2026-11-02.3';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -405,8 +405,12 @@ function onChapterEnd() {
 
 // ---------- machine-translated chapters ----------
 // Chapters with no English translation are machine-translated from the Japanese web novel on the
-// server, a part at a time. Opening one (or the chapter before it) starts the job;
-// the reader shows progress and starts playing when it's ready if playback was on.
+// server, a part at a time. Opening one (or the chapter before it) starts the job, for that chapter and the
+// untranslated chapters right after it, up to MTL_GROUP in all, one after another: back to back, each chapter's
+// Claude requests read the style guide the previous one left in the prompt cache (it lasts 5 minutes) instead of
+// paying to write it again. The reader shows progress and starts playing when it's ready if playback was on.
+const MTL_GROUP = 5;
+let mtlGroupRunning = false;
 const mtlJobs = new Map();                   // id → running translation
 const mtlFailed = new Map();                 // id → time of the last failure (no automatic retry for 10 min)
 let mtlWaiting = null;                       // {id, autoplay} while the open chapter is still being translated
@@ -459,7 +463,24 @@ function openPending(id, autoplay) {
   renderPending();
   onIndex(0);
   markTocCurrent();
-  if (mtlCanStart(id, chapter)) mtlTranslate(id).catch(() => {});
+  mtlTranslateGroup(id, chapter);
+}
+// Translates id and the untranslated chapters after it in reading order, one at a time, stopping at the first
+// chapter that is already translated (or has an English translation), declined or failed, or after MTL_GROUP.
+// While a group runs, a chapter opened inside it is only waited for, so groups don't overlap.
+async function mtlTranslateGroup(id, ch) {
+  if (mtlGroupRunning) { if (mtlCanStart(id, ch)) mtlTranslate(id).catch(() => {}); return; }
+  mtlGroupRunning = true;
+  try {
+    for (let k = 0; k < MTL_GROUP && id && isPending(ch); k++) {
+      if (mtlCanStart(id, ch)) await mtlTranslate(id);
+      else if (mtlJobs.has(id)) await mtlJobs.get(id);
+      else break;
+      id = nextIdOf(ch);
+      ch = id ? await getChapter(id) : null;
+    }
+  } catch { /* a failed chapter ends the group; it shows its own error when opened */ }
+  finally { mtlGroupRunning = false; }
 }
 function renderPending() {
   const m = chapter.mtl ?? {}, total = m.total ?? 0, done = Math.min(m.done ?? 0, total);
@@ -484,7 +505,7 @@ function renderPending() {
 }
 function prefetchNext() {
   const id = nextIdOf(chapter); if (!id) return;
-  getChapter(id).then(ch => { if (isPending(ch) && mtlCanStart(id, ch)) mtlTranslate(id).catch(() => {}); }).catch(() => {});
+  getChapter(id).then(ch => { if (isPending(ch) && mtlCanStart(id, ch)) mtlTranslateGroup(id, ch); }).catch(() => {});
 }
 $('#reader').addEventListener('click', e => {
   if (e.target.id === 'mtlRetry') { mtlFailed.delete(chapter.id); chapter.mtl = { ...chapter.mtl, status: 'running', error: null }; renderPending(); mtlTranslate(chapter.id).catch(() => {}); }
