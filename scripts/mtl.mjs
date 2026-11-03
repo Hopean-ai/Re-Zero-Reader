@@ -10,6 +10,8 @@
 //   translate <id…> --restart         translate those chapters again (like Translate again in the reader)
 //   relabel <id…>                     DeepL chapters left without speaker labels (skipped or failed): ask Claude again
 //   reassemble <id…>                  rebuild finished chapters from their stored parts (after a fix to assembly)
+//   repair <id…> [--model m]          translate again the stretches a service sent back slid against the Japanese
+//                                     (Google, Azure, Amazon chapters), then run the name and pronoun check again
 //   recheck <id…> | --all [--model m] [--effort e]
 //                                     run Claude's name and pronoun check again on finished DeepL chapters
 //                                     (default model: the server's MTL_CHECK_MODEL)
@@ -305,6 +307,17 @@ if (cmd === 'status') {
   for (const id of args) {
     const r = await api('POST', '/mtl/translate', { id, reassemble: true });
     console.log(`${id}: ${r.ok ? `rebuilt (${r.body.title})` : `${r.body.error ?? `HTTP ${r.status}`}`}`);
+  }
+
+} else if (cmd === 'repair') {
+  // Chapters whose translation service sent lines back slid against the Japanese: only those stretches are
+  // translated again (by the same service while it has free characters), then names and pronouns are checked again.
+  const model = flag(args, '--model');
+  if (!args.length) fail('usage: repair <id…> [--model m]');
+  for (const id of args) {
+    const r = await api('POST', '/mtl/translate', { id, repair: true, ...(model ? { checkModel: model } : {}) });
+    const p = r.body.repaired, c = r.body.check;
+    console.log(`${id}: ${!r.ok ? r.body.error ?? `HTTP ${r.status}` : !p?.chunks ? 'nothing slid' : `${p.lines} lines translated again (${p.chars} characters), check ${c?.status}${c?.status === 'done' ? `, ${c.fixes} fixes` : ''}`}`);
   }
 
 } else if (cmd === 'recheck') {

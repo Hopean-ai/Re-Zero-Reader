@@ -15,7 +15,7 @@ import { handleApi } from '../shared/api.js';
 import { ownerId } from '../shared/audio.js';
 import { align, chrF, compare } from './mtl-compare.mjs';
 import { parseFixes, applyFixes } from '../shared/checks.js';
-import { otherPart } from '../shared/mt-others.js';
+import { otherPart, translateLines, misaligned, ENGINES } from '../shared/mt-others.js';
 
 test('kanji and full-width numbers', () => {
   assert.equal(kanjiNumber('一'), 1);
@@ -792,6 +792,27 @@ test('other services: a part in DeepL\'s shape (speech as [text], scene breaks k
   assert.equal(part.title, 'Morning');
 });
 
+test('other services: a chunk that comes back slid against the Japanese is translated again in small groups', async () => {
+  const jp = ['彼は言った。', '「仕方ねぇ」', '「やだっ」', '首を振る。', '「はい」', '彼女は笑った。'];
+  const en = { '彼は言った。': 'He said.', '「仕方ねぇ」': '"Oh well."', '「やだっ」': '"No!"', '首を振る。': 'She shook her head.', '「はい」': '"Yes."', '彼女は笑った。': 'She laughed.' };
+  // Google, Arc 3 Extra "King": a blank line where a line was, the rest one line late, the count unchanged.
+  assert.ok(misaligned(jp, ['He said.', '', '"Oh well."', '"No!"', 'She shook her head.', '"Yes." She laughed.']));
+  assert.ok(!misaligned(jp, jp.map(l => en[l])));
+  assert.ok(!misaligned(['『魔女』という言葉。', '△▼△▼△▼△', '強い子だ、とエミリアは思う。'], ['"Witch" is a word.', '△▼△▼△▼△', '"She\'s strong," Emilia thought.']));
+  assert.ok(misaligned(['パックの声に顔を上げる。'], ['"Someone\'s coming――!"']));
+  const calls = [];
+  ENGINES.fake = { ready: () => true, async translate(env, texts) {
+    calls.push(texts.map(t => t.split('\n').length));
+    return texts.map(t => { const ls = t.split('\n').map(l => en[l]); return (ls.length > 2 ? ['He said.', '', ...ls.slice(1, -2), `${ls.at(-2)} ${ls.at(-1)}`] : ls).join('\n'); });
+  } };
+  try {
+    const out = await translateLines('fake', {}, jp);
+    assert.deepEqual([...out], jp.map(l => en[l]));
+    assert.deepEqual(calls, [[6], [6], [1, 1, 1, 1, 1, 1]]);   // the whole chunk, one group of six (still slid), then line by line
+    assert.equal(out.sent, jp.join('\n').length * 2 + jp.join('').length);
+  } finally { delete ENGINES.fake; }
+});
+
 test('API: when DeepL\'s allowance is used up the next service with free characters translates; its characters are counted', async () => {
   const log = [], real = globalThis.fetch;
   let deeplLeft = 0;
@@ -808,7 +829,7 @@ test('API: when DeepL\'s allowance is used up the next service with free charact
     return stubbed(url, init);
   };
   try {
-    const { env, kv } = memoryEnv({ ...CHECK_ENV, GOOGLE_TRANSLATE_KEY: 'g' });
+    const { env, kv, r2 } = memoryEnv({ ...CHECK_ENV, GOOGLE_TRANSLATE_KEY: 'g' });
     const toc = kv.get('toc:v7:p6');
     let r;
     for (let i = 0; i < 5 && r?.body.status !== 'done'; i++) r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
@@ -823,6 +844,22 @@ test('API: when DeepL\'s allowance is used up the next service with free charact
     const st = (await call(env, '/api/mtl/status')).body;
     const g = st.services.find(x => x.name === 'google');
     assert.ok(g.used > 0 && g.limit === 500000);
+    // A part stored slid against the Japanese (a blank line, the next line late): repair translates that chunk
+    // again and checks the chapter again; a second repair finds nothing.
+    const { job } = JSON.parse(r2.get('mtl/mtl--a10-c2/chapter.json')).mtl;
+    const p0 = JSON.parse(r2.get(`mtl/mtl--a10-c2/${job}/p0.json`)), good = { ...p0.lines };
+    p0.lines[1] = '';
+    r2.set(`mtl/mtl--a10-c2/${job}/p0.json`, JSON.stringify(p0));
+    const asked = log.length;
+    r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', repair: true } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.ok(r.body.repaired.lines > 0 && r.body.check.status === 'done');
+    assert.ok(log.slice(asked).some(x => x.url.startsWith('https://translation.googleapis.com/')));
+    assert.deepEqual(JSON.parse(r2.get(`mtl/mtl--a10-c2/${job}/p0.json`)).lines, good);
+    assert.ok((await call(env, '/api/mtl/status')).body.services.find(x => x.name === 'google').used > g.used);
+    kv.set('toc:v7:p6', toc);
+    r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2', repair: true } });
+    assert.equal(r.body.repaired?.chunks, 0, JSON.stringify(r.body));
     // Every free allowance used up: the chapter stops with a clear error, nothing is sent anywhere.
     const { env: env2 } = memoryEnv({ ...CHECK_ENV, GOOGLE_TRANSLATE_KEY: 'g', MTL_GOOGLE_FREE_CHARS: '0' });
     for (let i = 0; i < 3 && r?.body.status !== 'quota'; i++) r = await call(env2, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });

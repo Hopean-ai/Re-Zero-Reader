@@ -189,6 +189,14 @@ fixes short phrases whose meaning the Japanese plainly contradicts: on the three
 went from 4.2–5.1% (plain check) to 3.1–3.2% (`eval-set … --engine google --labels --check-fix --judge`). Tried and
 dropped: putting the glossary's English names into the Japanese before Google (more who-did-what errors) and checking
 style-guide terms and honorifics (no gain).
+These services get a part's lines joined by newlines and can send them back slid against the Japanese while the line
+count still matches (Google on Arc 3 Extra "King": a blank line where a line was, two lines run together, one split in
+two, so speech landed on narration lines and the labels on the wrong text). `misaligned` in `shared/mt-others.js`
+catches it (a line back empty, speech back without an opening quote mark, unquoted narration back as only a quote) and
+the chunk is sent again in groups of six lines, then line by line; the retries count toward the free allowance.
+Chapters translated before that: `node scripts/mtl.mjs repair <id…>` translates only the slid chunks again (the
+part's service while it has room, else the next) and reruns the name and pronoun check; labels come from the Japanese
+and stay.
 
 **Claude's reading of the chapter** (`shared/labels.js`). When the server also has `ANTHROPIC_API_KEY`, a DeepL
 chapter starts with one Claude request (high effort) that reads the Japanese and answers with line numbers, speaker

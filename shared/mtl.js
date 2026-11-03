@@ -16,6 +16,7 @@
 //                                   {relabel: true} redoes speaker labels that were skipped or failed;
 //                                   {reassemble: true} rebuilds a finished chapter from its stored parts;
 //                                   {recheck: true, checkModel?} runs the name and pronoun check again
+//                                   {repair: true} translates slid stretches again (other services), then rechecks
 //   GET  /api/mtl/status            this month's spend vs. the cap, and every chapter's state (owner only)
 //   POST /api/mtl/eval              relay for `scripts/mtl.mjs eval`: DeepL / Claude / other MT requests with the server's
 //                                   keys, to check the translator against existing translations (owner only)
@@ -33,7 +34,7 @@ import { parseEpisode, parseIndexPage, NAROU_API, PER_PAGE, indexPageUrl, KIND_L
 import { blocksToSegments, summarize, contentHash, isSeparator } from './parse.js';
 import { cloudAccess } from './audio.js';
 import { deeplPart, deeplBase, deeplEstimate, deeplOptions, deeplUsage, glossaryId, glossaryEntries, repairSpeech, dropAddedQuotes, DEEPL_DEFAULTS } from './deepl.js';
-import { ENGINES, translateLines, otherPart, freeChars, serviceOrder, SERVICE_NAMES } from './mt-others.js';
+import { ENGINES, translateLines, otherPart, slidChunks, repairPart, freeChars, serviceOrder, SERVICE_NAMES } from './mt-others.js';
 import { CHECK_SYSTEM, CHECK_SYSTEM_FIX, checkPrompt, parseFixes, applyFixes } from './checks.js';
 import { SPEAKERS, GUIDE_BLOCK, LABEL_SYSTEM, labelPrompt, parseLabels, parseCast, pronounInstructions, applyLabels, labelOpenedSpeech, speechLines, knownLabels, countLabels } from './labels.js';
 
@@ -443,7 +444,7 @@ export async function assemble(entry, src, parts, meta = {}, labeled = null, che
     id: entry.id, order: entry.order, arc: entry.arc, title, tocTitle,
     sourceUrl: entry.url, host: entry.host, kind: 'mtl',
     sourceModified: null, fetchedAt: new Date().toISOString(),
-    mtl: { model: parts[0]?.model ?? null, ...(parts.some(p => p.model !== parts[0]?.model) || parts[0]?.model !== 'deepl' && byService(parts[0]?.model) ? { services: [...new Set(parts.map(p => p.model))] } : {}), promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...(checked ? { check: { status: checked.status, model: checked.model ?? null, fixes: applied, ...(checked.reason ? { reason: checked.reason } : {}) } } : {}), ...meta },
+    mtl: { model: parts[0]?.model ?? null, ...(parts.some(p => p.model !== parts[0]?.model || p.repaired && p.repaired.service !== p.model) || parts[0]?.model !== 'deepl' && byService(parts[0]?.model) ? { services: [...new Set(parts.flatMap(p => [p.model, p.repaired?.service].filter(Boolean)))] } : {}), promptVersion: MTL_PROMPT_VERSION, guide: GUIDE_FETCHED, jpTitle: src.title, enTitle, usage, ...(labels ? { labels } : {}), ...(checked ? { check: { status: checked.status, model: checked.model ?? null, fixes: applied, ...(checked.reason ? { reason: checked.reason } : {}) } } : {}), ...meta },
     contentHash: await contentHash(segments),
     stats: summarize(segments),
     segments,
@@ -782,7 +783,8 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
   }
 
   if (path === '/api/mtl/translate' && request.method === 'POST') {
-    const { id, restart = false, relabel = false, reassemble = false, recheck = false, checkModel = null, checkEffort = null } = await request.json();
+    const { id, restart = false, relabel = false, reassemble = false, repair = false, recheck: recheckAsked = false, checkModel = null, checkEffort = null } = await request.json();
+    let recheck = recheckAsked;
     const { value: toc } = await getToc();
     const idx = toc.chapters.findIndex(c => c.id === id);
     const entry = toc.chapters[idx];
@@ -791,7 +793,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     const progress = row => ({ id, status: row?.status ?? 'new', done: row?.done ?? 0, total: row?.parts ?? null, error: row?.error ?? null });
     // Put a finished chapter together again from its stored parts and labels (no DeepL or Claude calls), so
     // fixes to assembly reach chapters already translated.
-    if (reassemble || recheck) {
+    if (reassemble || recheck || repair) {
       const finished = await store.get(`mtl/${id}/chapter.json`);
       if (!finished?.mtl?.job) return json({ error: `${id} isn't translated yet` }, 409);
       if (!(await state.lock(id))) return json({ ...progress(await state.get(id)), status: 'busy', retryAfter: 15 });
@@ -803,6 +805,29 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         if (!plan || !src || parts.length !== plan.parts.length) return json({ error: `the stored parts of ${id} are incomplete` }, 409);
         const labeled = plan.labels ? await store.get(`${base}/labels.json`) : null;
         let checked = await store.get(`${base}/checks.json`), costUsd = finished.mtl.costUsd ?? 0;
+        // Lines a service sent back slid against the Japanese (before translateLines checked for it): those
+        // chunks are translated again, by the part's service while it has room, and the name check runs again.
+        let repaired = null;
+        if (repair) {
+          if (!byService(finished.mtl.model)) return json({ error: `${id} wasn't translated by a translation service` }, 409);
+          repaired = { chunks: 0, lines: 0, chars: 0 };
+          for (let k = 0; k < parts.length; k++) {
+            const part = parts[k];
+            if (!ENGINES[part.model]) continue;
+            const chunks = slidChunks(src, plan, k, part.lines);
+            if (!chunks.length) continue;
+            const need = 2 * chunks.reduce((s, c) => s + c.chars, 0);
+            const service = await pickService({ env, state, plan: { service: part.model }, partChars: need, restChars: need, skip: ['deepl'] });
+            if (!service) return json({ ...progress(await state.get(id)), status: 'done', error: 'Every translation service’s free allowance is used up for this month.' }, 429);
+            const r = await repairPart({ translate: lines => translateLines(service, env, lines), part, chunks });
+            await state.addServiceChars(monthKey(), service, r.sent);
+            parts[k] = { ...part, lines: r.lines, repaired: { at: new Date().toISOString(), service, lines: r.redone } };
+            await store.put(`${base}/p${k}.json`, parts[k]);
+            repaired.chunks += chunks.length; repaired.lines += r.redone; repaired.chars += r.sent;
+          }
+          if (!repaired.chunks) return json({ ...progress(await state.get(id)), status: 'done', repaired });
+          recheck = true;
+        }
         // Check names and pronouns again (or for the first time, on a chapter translated before the check).
         if (recheck) {
           if (!byService(finished.mtl.model)) return json({ error: `${id} wasn't translated by a translation service` }, 409);
@@ -818,7 +843,7 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
         const chapter = await assemble(entry, src, parts, { job, costUsd }, labeled, checked);
         await store.put(`mtl/${id}/chapter.json`, chapter);
         await onDone?.(id);
-        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, ...(recheck ? { check: chapter.mtl.check } : { reassembled: true }) });
+        return json({ ...progress(await state.get(id)), status: 'done', title: chapter.tocTitle, ...(repaired ? { repaired } : {}), ...(recheck ? { check: chapter.mtl.check } : { reassembled: true }) });
       } finally { await state.unlock(id); }
     }
     if (!restart) {
