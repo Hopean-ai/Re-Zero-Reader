@@ -66,9 +66,9 @@ try {
 } catch (e) { errors.push(`syosetu: ${e.message}`); }
 
 // Match the Japanese episodes to the reading list (mtl--… when no English translation covers them).
-async function match() {
+async function match(fresh) {
   try {
-    const toc = await get(BASE + '/api/toc', 'json');
+    const toc = await get(BASE + '/api/toc' + (fresh ? '?refresh=1' : ''), 'json');   // refresh: past the 5-minute edge cache
     for (const e of jp) {
       const c = toc.chapters.find(x => x.jp?.episode === e.episode);
       e.readerId = c?.id ?? null;
@@ -83,7 +83,7 @@ if (jp.length) {
   if (jp.some(e => e.mainStory && !e.readerId) && process.env.REZERO_SYNC_CODE) {
     const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'mtl.mjs'), 'episodes'], { encoding: 'utf8' });
     if (r.status) errors.push(`handing the server the episode list: ${(r.stderr || r.stdout).trim().split('\n').at(-1)}`);
-    else await match();
+    else await match(true);
   }
 }
 

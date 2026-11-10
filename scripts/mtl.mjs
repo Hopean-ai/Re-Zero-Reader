@@ -302,7 +302,7 @@ if (cmd === 'status') {
   const before = new Set((await publicJson('/toc')).chapters.filter(c => c.kind === 'mtl').map(c => c.id));
   const r = await api('POST', '/mtl/episodes', { episodes: eps });
   if (!r.ok) fail(r.body.error ?? `HTTP ${r.status}`);
-  const added = (await publicJson('/toc')).chapters.filter(c => c.kind === 'mtl' && !before.has(c.id));
+  const added = (await publicJson('/toc?refresh=1')).chapters.filter(c => c.kind === 'mtl' && !before.has(c.id));
   console.log(`${r.body.episodes} episodes handed over (${r.body.added} the server didn't have).${added.length ? ' New in the reading list:' : ' No new chapters in the reading list.'}`);
   for (const c of added) console.log(`  ${c.id.padEnd(30)} ${c.jp?.title ?? c.title}`);
 
