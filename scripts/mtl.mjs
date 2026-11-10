@@ -79,6 +79,7 @@ async function getText(url) {
     catch (e) { if (k >= 2) throw e; await new Promise(r => setTimeout(r, 2000 * (k + 1))); }
   }
 }
+// /toc?refresh=1: past the 5-minute edge cache, so a chapter just added (mtl.mjs episodes) is there.
 const publicJson = async p => { const r = await fetch(BASE + '/api' + p); const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error ?? r.statusText); return j; };
 
 // ---------- the Japanese source ----------
@@ -109,7 +110,7 @@ async function jpChapter(arc, num) {
 
 // ---------- the reference translation ----------
 async function reference(arc, num) {
-  const toc = await publicJson('/toc');
+  const toc = await publicJson('/toc?refresh=1');
   const idx = toc.chapters.findIndex(c => c.arc === arc && new RegExp(`^chapter\\s+${num}\\b`, 'i').test(c.title) && c.kind !== 'mtl');
   if (idx === -1) fail(`the reading list has no English translation of arc ${arc} chapter ${num}`);
   const ref = await publicJson('/chapter/' + encodeURIComponent(toc.chapters[idx].id));
@@ -285,7 +286,7 @@ async function serverEval(arc, num, { variant = 'doc', opts = null, parts: parts
 const [cmd, ...args] = process.argv.slice(2);
 
 if (cmd === 'status') {
-  const toc = await publicJson('/toc');
+  const toc = await publicJson('/toc?refresh=1');
   const st = await api('GET', '/mtl/status');
   if (!st.ok) fail(st.body.error);
   const rows = new Map(st.body.chapters.map(c => [c.id, c]));
@@ -299,7 +300,7 @@ if (cmd === 'status') {
 
 } else if (cmd === 'episodes') {
   const eps = await jpIndex();
-  const before = new Set((await publicJson('/toc')).chapters.filter(c => c.kind === 'mtl').map(c => c.id));
+  const before = new Set((await publicJson('/toc?refresh=1')).chapters.filter(c => c.kind === 'mtl').map(c => c.id));
   const r = await api('POST', '/mtl/episodes', { episodes: eps });
   if (!r.ok) fail(r.body.error ?? `HTTP ${r.status}`);
   const added = (await publicJson('/toc?refresh=1')).chapters.filter(c => c.kind === 'mtl' && !before.has(c.id));
@@ -307,7 +308,7 @@ if (cmd === 'status') {
   for (const c of added) console.log(`  ${c.id.padEnd(30)} ${c.jp?.title ?? c.title}`);
 
 } else if (cmd === 'sources') {
-  const toc = await publicJson('/toc');
+  const toc = await publicJson('/toc?refresh=1');
   const ids = args.length ? args : toc.chapters.filter(c => c.kind === 'mtl').map(c => c.id);
   for (const id of ids) {
     const c = toc.chapters.find(x => x.id === id && x.kind === 'mtl') ?? fail(`${id} is not a machine-translation chapter`);
@@ -350,7 +351,7 @@ if (cmd === 'status') {
 } else if (cmd === 'translate' || cmd === 'relabel') {
   const relabel = cmd === 'relabel';
   const ahead = !relabel && flag(args, '--ahead'), all = !relabel && has(args, '--all'), yes = has(args, '--yes'), restart = !relabel && has(args, '--restart');
-  const toc = await publicJson('/toc');
+  const toc = await publicJson('/toc?refresh=1');
   let ids = args;
   if (ahead || all) {
     const st = await api('GET', '/mtl/status'); if (!st.ok) fail(st.body.error);
