@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { kanjiNumber, episodeInfo, parseIndexPage, parseEpisode, mergeMissing, mtlId } from '../shared/syosetu.js';
-import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter } from '../shared/mtl.js';
+import { planParts, parseReply, problems, translatePart, assemble, costOf, settings, labelChapter, loadJpIndex } from '../shared/mtl.js';
 import { speechLines, parseLabels, applyLabels, labelOpenedSpeech, labelPrompt, knownLabels, countLabels, LABEL_SYSTEM, GUIDE_BLOCK } from '../shared/labels.js';
 import { deeplPart, polish, wordless, speechText, repairSpeech, dropAddedQuotes, DEEPL_INSTRUCTIONS, DEEPL_DEFAULTS } from '../shared/deepl.js';
 import { handleApi } from '../shared/api.js';
@@ -258,6 +258,34 @@ test('API: the owner can hand over the Japanese text when syosetu blocks the ser
   assert.deepEqual(JSON.parse(r2.get('mtl/mtl--a10-c2/src.json')).lines, SRC.lines);
   r = await call(env, '/api/mtl/translate', { body: { id: 'mtl--a10-c2' } });
   assert.notEqual(r.body.status, 'error');
+});
+
+test('API: the owner can hand over the episode list; the reading list uses it while it is longer', async () => {
+  const { env, kv } = memoryEnv({ ALLOW_OPEN_AUDIO: '1' });
+  const ep = (n, title, heading = null) => ({ n, heading, title });
+  const known = [ep(1, '第十章１　『朝』', '第十章　『獅子王の国』'), ep(2, '第十章２　『昼』')];
+  kv.set('jpidx:v1:last', JSON.stringify(known));
+  let r = await call(env, '/api/mtl/episodes', { body: { episodes: known.slice(0, 1) } });
+  assert.equal(r.status, 409);                                                    // shorter than what the server knows
+  r = await call(env, '/api/mtl/episodes', { body: { episodes: [known[0], ep(2, '第十章２　『夜』'), ep(3, '第十章３　『夜』')] } });
+  assert.equal(r.status, 409);                                                    // an episode changed title
+  r = await call(env, '/api/mtl/episodes', { body: { episodes: [known[0], ep(3, 'x')] } });
+  assert.equal(r.status, 400);                                                    // not numbered 1..N
+  const more = [...known, ep(3, '第十章３　『夜』')];
+  r = await call(env, '/api/mtl/episodes', { body: { episodes: more } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.added, 1);
+  assert.equal(kv.has('toc:v7:p6'), false);                                       // the reading list is rebuilt
+  // The server's own fetch: the handed list wins while it is longer, and fills in when syosetu turns it away.
+  const fetchOld = async () => { throw new Error('upstream 403'); };
+  assert.equal((await loadJpIndex(env, fetchOld)).length, 3);
+  kv.set('jpidx:v1:last', JSON.stringify(known));
+  assert.equal((await loadJpIndex(env, fetchOld)).length, 3);
+  const page = eps => eps.map(e => `<a href="/n2267be/${e.n}/" class="p-eplist__subtitle">${e.title}</a>`).join('');
+  const fetchPages = eps => async url => url.includes('api.syosetu.com') ? JSON.stringify([{ allcount: 1 }, { general_all_no: eps.length }]) : page(eps);
+  assert.equal((await loadJpIndex(env, fetchPages(known))).length, 3);
+  assert.equal((await loadJpIndex(env, fetchPages([...more, ep(4, '第十章４　『朝』')]))).length, 4);
+  assert.equal((await call({ ...env, ALLOW_OPEN_AUDIO: undefined, OWNER_NS: 'someone-else' }, '/api/mtl/episodes', { body: { episodes: more }, code: 'AAAA-BBBB-CCCC' })).status, 403);
 });
 
 test('API: Translate again runs a new job to the end while the old translation keeps being served', async () => {

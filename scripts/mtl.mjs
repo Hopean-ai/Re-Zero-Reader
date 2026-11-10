@@ -15,6 +15,8 @@
 //   recheck <id…> | --all [--model m] [--effort e]
 //                                     run Claude's name and pronoun check again on finished DeepL chapters
 //                                     (default model: the server's MTL_CHECK_MODEL)
+//   episodes                          hand the server syosetu's episode list, so a new Japanese episode joins the
+//                                     reading list at once (the server sees syosetu hours late or not at all)
 //   sources [<id…>]                   hand the server the Japanese text of machine-translation chapters (all by
 //                                     default; syosetu turns the server away, this machine can still reach it)
 //
@@ -81,13 +83,19 @@ const publicJson = async p => { const r = await fetch(BASE + '/api' + p); const 
 
 // ---------- the Japanese source ----------
 async function jpEpisodes() {
+  const eps = await jpIndex();
+  return storyEpisodes(eps);
+}
+// Every syosetu episode ({n, heading, title}), in order. The Narou API's count can lag behind the index
+// pages, so the pager's last page counts too.
+async function jpIndex() {
   let total;
   try { total = JSON.parse(await getText(NAROU_API)).find(x => x.general_all_no)?.general_all_no; } catch {}
   const first = parseIndexPage(await getText(indexPageUrl(1)));
-  const pages = total ? Math.ceil(total / PER_PAGE) : first.lastPage;
+  const pages = Math.max(total ? Math.ceil(total / PER_PAGE) : 1, first.lastPage);
   const eps = [...first.episodes];
-  for (let p = 2; p <= pages; p++) eps.push(...parseIndexPage(await getText(indexPageUrl(p))).episodes);
-  return storyEpisodes(eps);
+  for (let p = 2; p <= pages; p++) { await new Promise(res => setTimeout(res, 500)); eps.push(...parseIndexPage(await getText(indexPageUrl(p))).episodes); }
+  return eps;
 }
 async function jpChapter(arc, num) {
   const idx = path.join(root, '.routine', 'mtl-eval', 'jp-episodes.json');
@@ -288,6 +296,15 @@ if (cmd === 'status') {
     const r = rows.get(c.id);
     console.log(`  ${c.id.padEnd(30)} ${(r?.status ?? 'new').padEnd(8)} ${r?.parts ? `${r.done}/${r.parts}`.padEnd(6) : ''.padEnd(6)} ${r?.cost ? `$${r.cost.toFixed(2)}`.padEnd(7) : ''.padEnd(7)} ${c.title}${r?.error ? `  (${r.error})` : ''}`);
   }
+
+} else if (cmd === 'episodes') {
+  const eps = await jpIndex();
+  const before = new Set((await publicJson('/toc')).chapters.filter(c => c.kind === 'mtl').map(c => c.id));
+  const r = await api('POST', '/mtl/episodes', { episodes: eps });
+  if (!r.ok) fail(r.body.error ?? `HTTP ${r.status}`);
+  const added = (await publicJson('/toc')).chapters.filter(c => c.kind === 'mtl' && !before.has(c.id));
+  console.log(`${r.body.episodes} episodes handed over (${r.body.added} the server didn't have).${added.length ? ' New in the reading list:' : ' No new chapters in the reading list.'}`);
+  for (const c of added) console.log(`  ${c.id.padEnd(30)} ${c.jp?.title ?? c.title}`);
 
 } else if (cmd === 'sources') {
   const toc = await publicJson('/toc');

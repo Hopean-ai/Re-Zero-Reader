@@ -9,6 +9,9 @@
 //   node scripts/new-chapters.mjs [--hours 24] --translate   also translate the new MTL chapters on the
 //                                                            server (scripts/mtl.mjs translate; needs
 //                                                            REZERO_SYNC_CODE and `npm install`)
+//                                                            (with REZERO_SYNC_CODE set, a main-story episode the
+//                                                            reading list lacks makes it hand the server the
+//                                                            episode list first: scripts/mtl.mjs episodes)
 //   node scripts/new-chapters.mjs --json                     the same report as JSON
 //
 // Exit code 0 either way; the first line says whether anything is new.
@@ -63,7 +66,7 @@ try {
 } catch (e) { errors.push(`syosetu: ${e.message}`); }
 
 // Match the Japanese episodes to the reading list (mtl--… when no English translation covers them).
-if (jp.length) {
+async function match() {
   try {
     const toc = await get(BASE + '/api/toc', 'json');
     for (const e of jp) {
@@ -73,6 +76,15 @@ if (jp.length) {
       e.mtl = c?.kind === 'mtl';
     }
   } catch (e) { errors.push(`reading list: ${e.message}`); }
+}
+if (jp.length) {
+  await match();
+  // The server sees syosetu hours late (or not at all): hand it the episode list from here, then match again.
+  if (jp.some(e => e.mainStory && !e.readerId) && process.env.REZERO_SYNC_CODE) {
+    const r = spawnSync(process.execPath, [path.join(root, 'scripts', 'mtl.mjs'), 'episodes'], { encoding: 'utf8' });
+    if (r.status) errors.push(`handing the server the episode list: ${(r.stderr || r.stdout).trim().split('\n').at(-1)}`);
+    else await match();
+  }
 }
 
 const toTranslate = jp.filter(e => e.mtl).map(e => e.readerId);

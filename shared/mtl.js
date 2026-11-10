@@ -541,17 +541,41 @@ export async function mtlTitles(env) {
 // cached under a key that includes how many episodes it should hold, so only the last page is refetched
 // when a new episode appears.
 // When syosetu can't be reached (it sometimes turns Cloudflare away), the last complete list is used, so
-// the machine-translation chapters don't drop out of the reading list.
+// the machine-translation chapters don't drop out of the reading list. The owner's CLI can also hand the
+// server the list it fetched (POST /api/mtl/episodes): kept for a week, it is used while it is longer than
+// what the server can see, so a new episode reaches the reading list without waiting for the server.
+const JP_LAST = 'jpidx:v1:last', JP_HANDED = 'jpidx:v1:handed';
 export async function loadJpIndex(env, fetchText) {
-  try {
-    const eps = await fetchJpIndex(env, fetchText);
-    await env.CACHE?.put('jpidx:v1:last', JSON.stringify(eps));
+  const handed = env.CACHE && JSON.parse((await env.CACHE.get(JP_HANDED)) || 'null');
+  let eps;
+  try { eps = await fetchJpIndex(env, fetchText); }
+  catch (e) {
+    const last = env.CACHE && JSON.parse((await env.CACHE.get(JP_LAST)) || 'null');
+    eps = [last, handed].filter(Boolean).sort((a, b) => b.length - a.length)[0];
+    if (!eps) throw e;
     return eps;
-  } catch (e) {
-    const last = env.CACHE && JSON.parse((await env.CACHE.get('jpidx:v1:last')) || 'null');
-    if (last) return last;
-    throw e;
   }
+  if (handed && handed.length > eps.length) eps = handed;
+  await env.CACHE?.put(JP_LAST, JSON.stringify(eps));
+  return eps;
+}
+// An episode list from the CLI: [{n, heading, title}] in syosetu order, as parseIndexPage gives them. It must
+// hold every episode the server already knows, under the same titles, so a bad list can't drop chapters.
+export async function handJpIndex(env, episodes) {
+  const bad = msg => Object.assign(new Error(msg), { status: 400 });
+  if (!Array.isArray(episodes) || !episodes.length || episodes.length > 10000) throw bad('episodes: a list of syosetu episodes');
+  const eps = episodes.map((e, k) => {
+    if (e?.n !== k + 1 || typeof e.title !== 'string' || !e.title || e.title.length > 300 || (e.heading != null && (typeof e.heading !== 'string' || e.heading.length > 300))) throw bad(`episode ${k + 1} is not usable`);
+    return { n: e.n, heading: e.heading ?? null, title: e.title };
+  });
+  const known = JSON.parse((await env.CACHE.get(JP_LAST)) || 'null') ?? [];
+  if (eps.length < known.length) throw Object.assign(new Error(`the list has ${eps.length} episodes; the server already knows ${known.length}`), { status: 409 });
+  const norm = s => (s ?? '').normalize('NFKC').replace(/\s+/g, '');
+  const changed = known.find((e, k) => norm(e.title) !== norm(eps[k].title));
+  if (changed) throw Object.assign(new Error(`episode ${changed.n} is “${eps[changed.n - 1].title}” here, “${changed.title}” on the server`), { status: 409 });
+  await env.CACHE.put(JP_HANDED, JSON.stringify(eps), { expirationTtl: 7 * 24 * 3600 });
+  await env.CACHE.put(JP_LAST, JSON.stringify(eps));
+  return { episodes: eps.length, added: eps.length - known.length };
 }
 async function fetchJpIndex(env, fetchText) {
   const kv = env.CACHE;
@@ -717,6 +741,16 @@ export async function handleMtl(request, env, url, { getToc, loadChapter, fetchT
     const store = blobs(env), key = `mtl/${id}/src.json`;
     if (!(await store.get(key))) await store.put(key, checkSource(entry, { title, lines }));
     return json({ ok: true });
+  }
+
+  // The syosetu episode list, fetched by the owner's CLI, so a new episode shows up in the reading list at once
+  // (the server sees syosetu late or not at all). The reading list is rebuilt with it.
+  if (path === '/api/mtl/episodes' && request.method === 'POST') {
+    try {
+      const r = await handJpIndex(env, (await request.json()).episodes);
+      await onDone?.();
+      return json({ ok: true, ...r });
+    } catch (e) { return json({ error: String(e.message ?? e) }, e.status ?? 500); }
   }
 
   if (path === '/api/mtl/status') {
