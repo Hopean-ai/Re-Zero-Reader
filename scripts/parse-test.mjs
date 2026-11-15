@@ -2,7 +2,8 @@
 // The lines are made up; they only copy the shapes found in the translations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyBlock, blocksToSegments, reclassify, cleanLabel } from '../shared/parse.js';
+import { classifyBlock, blocksToSegments, reclassify, cleanLabel, trimBoilerplate } from '../shared/parse.js';
+import { layoutToParagraphs } from './pdf-paragraphs.mjs';
 
 const said = (line, speaker, text) => assert.deepEqual(classifyBlock(line), { type: 'dialogue', speaker, text }, line);
 const narration = line => assert.equal(classifyBlock(line).type, 'narration', line);
@@ -170,4 +171,52 @@ test('«» around a whole paragraph is speech; «» around terms stays narration
   narration('«Pride» was what drove him, more than «Respect»');
   narration('He used the «Witch’s Curse» to his advantage.');
   said('Kiri: [You ARE «Slothful»!]', 'Kiri', 'You ARE «Slothful»!');
+});
+
+// ---------- the PDFs as text (scripts/pdf-paragraphs.mjs) ----------
+
+const HEAD = '                 BOOK ONE: PART 1';
+const pdf = pages => layoutToParagraphs(pages.map((p, k) => [HEAD, '', ...p, '', '', `                    ${k + 1}`].join('\n')).join('\f')).map(p => p.text);
+
+test('PDF: a paragraph cut by the foot of the page is one paragraph', () => {
+  assert.deepEqual(pdf([['Kiri looks out over the', 'water.', '', 'Lio waits, watching the'], ['far shore.', '', 'Nothing moves.']]),
+    ['Kiri looks out over the water.', 'Lio waits, watching the far shore.', 'Nothing moves.']);
+  // Speech still open at the foot of the page, even after a full sentence.
+  assert.deepEqual(pdf([['Lio: “We made it go well.'], ['And nobody saw.”', '', 'Kiri: “Good.”']]),
+    ['Lio: “We made it go well. And nobody saw.”', 'Kiri: “Good.”']);
+  assert.deepEqual(pdf([['Lio: <Can you hear me? I am'], ['over here.>']]), ['Lio: <Can you hear me? I am over here.>']);
+  assert.deepEqual(pdf([['It was all he wanted—'], ['that, and a meal.']]), ['It was all he wanted— that, and a meal.']);
+});
+
+test('PDF: what does not carry over the page', () => {
+  // A finished paragraph; narration running unpunctuated into a line; a lost closing mark before a new speaker.
+  assert.deepEqual(pdf([['Kiri looks away.'], ['Nothing moves.']]), ['Kiri looks away.', 'Nothing moves.']);
+  assert.deepEqual(pdf([['Tilting her head at that'], ['Kiri: “What?”']]), ['Tilting her head at that', 'Kiri: “What?”']);
+  assert.deepEqual(pdf([['Lio: “We made it.'], ['Kiri: “Good.”']]), ['Lio: “We made it.', 'Kiri: “Good.”']);
+  // A scene break at the foot of the page; a blank line inside a page always ends the paragraph.
+  assert.deepEqual(pdf([['It ends.', '', '        ※ ※ ※ ※ ※'], ['Morning comes.']]), ['It ends.', '※ ※ ※ ※ ※', 'Morning comes.']);
+  assert.deepEqual(pdf([['Kiri looks out over the', '', 'water.']]), ['Kiri looks out over the', 'water.']);
+  // A footnote mark after the full stop does not make the sentence unfinished.
+  assert.deepEqual(pdf([['They spoke like this.2', '', '2   Cut elsewhere.'], ['Lio grins.']]), ['They spoke like this.2', '2 Cut elsewhere.', 'Lio grins.']);
+});
+
+test('PDF: footnotes at the foot of a page follow the paragraph they interrupt', () => {
+  assert.deepEqual(pdf([['Kiri: “It is a strange1 word,', '', '1   Hard to translate. It means', '    several things.'], ['is it not?”', '', 'Lio nods.']]),
+    ['Kiri: “It is a strange1 word, is it not?”', '1 Hard to translate. It means several things.', 'Lio nods.']);
+  // No blank line above: the next number in line, with nothing but footnotes below it.
+  assert.deepEqual(pdf([['One.1', '', '1   First.'], ['Still half asleep, he goes down to the', '2 A name.', '3 Another name, written', '   differently.'], ['table.', '', '3 days pass before', 'he wakes.']]),
+    ['One.1', '1 First.', 'Still half asleep, he goes down to the table.', '2 A name. 3 Another name, written differently.', '3 days pass before he wakes.']);
+});
+
+test('PDF: small capitals with their first letter set twice', () => {
+  assert.deepEqual(pdf([['Lio: “H', '      HOW, EVER... then why?”']]), ['Lio: “HOW, EVER... then why?”']);
+  assert.deepEqual(pdf([['Lio: “I am Bishop of Sloth—Kiri ROMANÉ', '                               OMANÉE-CONTI!”']]), ['Lio: “I am Bishop of Sloth—Kiri ROMANÉE-CONTI!”']);
+  assert.deepEqual(pdf([['Lio: “IIN, DEED.”']]), ['Lio: “IN, DEED.”']);
+  assert.deepEqual(pdf([['LOVE LOVE LOVE LOVE', '      LOVE LOVE']]), ['LOVE LOVE LOVE LOVE LOVE LOVE']);
+});
+
+test('PDF chapters keep an opening that only looks like a translator header', () => {
+  const blocks = ['He leans on her for support.', '※ ※ ※', 'A fist cuts the air.'].map(text => ({ tag: 'p', text }));
+  assert.equal(trimBoilerplate(blocks).length, 1);
+  assert.equal(trimBoilerplate(blocks, { header: false }).length, 3);
 });

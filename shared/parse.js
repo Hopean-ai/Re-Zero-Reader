@@ -70,10 +70,12 @@ const HEADER_HINT = /(translat|proofread|edited|editor|realign|rights|source|cre
 const FOOTER_START = /^(translation notes?|translator'?s? notes?|tl ?notes?|t\/n|author'?s? notes?|notes?)\s*[:：]?\s*$|^(translation notes?|tl ?notes?|author'?s? notes?)\s*[:：]/i;
 
 // Remove translator credits / disclaimers at the top and notes at the bottom.
-export function trimBoilerplate(blocks) {
+// `header: false` for the PDFs, split at their chapter headings: there is no header, and a story opening with a word
+// like "rights" or "support" before its first scene break is not one.
+export function trimBoilerplate(blocks, { header = true } = {}) {
   let start = 0;
   // Walk forward through separator-delimited header sections near the top.
-  for (let guard = 0; guard < 8; guard++) {
+  for (let guard = 0; header && guard < 8; guard++) {
     let sep = -1;
     for (let i = start; i < Math.min(blocks.length, start + 40); i++) {
       if (isSeparator(blocks[i].text)) { sep = i; break; }
