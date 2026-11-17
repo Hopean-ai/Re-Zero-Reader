@@ -162,6 +162,19 @@ test('a run of quotes: one line per quote', () => {
   narration('“Eek!?” “Whoa!?” Cries rang out as the two fell.');
 });
 
+test('<> around a whole paragraph is speech (Arc 4 PDFs); <> inside narration stays narration', () => {
+  const rows = lines => parse(lines).map(x => [x.type, x.speaker ?? null, x.text]);
+  said('<—Who is that?>', null, '—Who is that?');
+  said('<Witness the present—', null, 'Witness the present—');
+  said('??? <You saved me.>', '???', 'You saved me.');
+  assert.deepEqual(rows(['<Go on!> <We believe in you.>']), [['dialogue', null, 'Go on!'], ['dialogue', null, 'We believe in you.']]);
+  assert.deepEqual(rows(['Lio: <Now, go!> ???: <aaaa—>']), [['dialogue', 'Lio', 'Now, go!'], ['dialogue', '???', 'aaaa—']]);
+  narration('And now the third one. Yes, it was: <Face the calamity>.');
+  narration('<Go on> was all it said, and Kiri went.');
+  narration('And this makes it how many times he has been >implying by someone.');
+  narration('7 Author note <<Danger Level>> Envy > Gluttony >> Lust');
+});
+
 test('«» around a whole paragraph is speech; «» around terms stays narration', () => {
   said('«I will say it again.»', null, 'I will say it again.');
   said('«What are you doing, to my daughter――both of you?»', null, 'What are you doing, to my daughter――both of you?');
@@ -185,6 +198,8 @@ test('PDF: a paragraph cut by the foot of the page is one paragraph', () => {
   assert.deepEqual(pdf([['Lio: “We made it go well.'], ['And nobody saw.”', '', 'Kiri: “Good.”']]),
     ['Lio: “We made it go well. And nobody saw.”', 'Kiri: “Good.”']);
   assert.deepEqual(pdf([['Lio: <Can you hear me? I am'], ['over here.>']]), ['Lio: <Can you hear me? I am over here.>']);
+  // A <line> that closed at the foot of the page has ended.
+  assert.deepEqual(pdf([['Lio: <Can you hear me?>'], ['Kiri nods.']]), ['Lio: <Can you hear me?>', 'Kiri nods.']);
   assert.deepEqual(pdf([['It was all he wanted—'], ['that, and a meal.']]), ['It was all he wanted— that, and a meal.']);
 });
 

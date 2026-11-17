@@ -4,7 +4,7 @@
 
 const HEADING = /^(CHAPTER\s+\d+[A-Z]?\b|INTERLUDE\b|INTERMISSION\b|FINAL CHAPTER\b|SPECIAL\b|APPENDIX\b|PROLOGUE\b|EPILOGUE\b)/;
 const isHeading = l => HEADING.test(l) && l === l.toUpperCase() && l.length < 140;
-const ENDS_SENTENCE = /[.!?…”」』\]―—–)~*]$/;
+const ENDS_SENTENCE = /[.!?…”」』\]>―—–)~*]$/;
 
 const count = (s, ch) => s.split(ch).length - 1;
 const LABELED = /^\p{Lu}[\p{L}\p{N} .'’&-]{0,40}: ?[“"<\[「]/u;

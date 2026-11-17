@@ -105,7 +105,7 @@ export function trimBoilerplate(blocks, { header = true } = {}) {
 
 // ---------- dialogue classification ----------
 
-const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"', '«': '»' };
+const CLOSERS = { '[': ']', '「': '」', '『': '』', '“': '”', '"': '"', '«': '»', '<': '>' };
 // "Name: [text]"  /  "Name: 「text」"  /  "Name: “text”". WCT quotes the label for someone speaking under another's
 // name or in another's body ("“Anastasia”: [text]"); the quotes stay in the speaker name, which keeps them apart.
 // A few labels close with the opening quote ("“Subaru“"); cleanLabel straightens those.
@@ -114,7 +114,8 @@ const LABELED = /^(“[^:：\[\]「」『』“”"\n]{1,40}[”“]|"[^:：\[\]
 // Only name-like labels ("???" or up to three capitalized words) followed by a single complete
 // quote, so narration such as "Subaru grinned. “…”" or "The “Hag” was …" stays narration.
 // 『』 is left out: it marks titles and displayed text ("Time Limit『Condition: Unlimited』").
-const LABELED_LOOSE = /^(\?+|\p{Lu}[\p{L}'’-]*(?: \p{Lu}[\p{L}'’-]*){0,2})\s*[.;；]?\s*([\[「“"])([^\[\]「」“”"]+)([\]」”"])$/u;
+const LABELED_LOOSE = /^(\?+|\p{Lu}[\p{L}'’-]*(?: \p{Lu}[\p{L}'’-]*){0,2})\s*[.;；]?\s*([\[「“"<])([^\[\]「」“”"<>]+)([\]」”">])$/u;
+const ANGLE_RUN = /^<[^<>]*[\p{L}\p{N}][^<>]*>(?:\s*<[^<>]*[\p{L}\p{N}][^<>]*>)*$/u;
 const NOT_A_NAME = /^(a|an|and|but|he|i|it|now|or|she|so|that|the|then|there|they|this|we|yet|you)$/i;
 // Speech in other wrappings, only after a name-like label: "Puck: <text>" (Arc 4's telepathy), "Man: ”text”",
 // "Crusch: ‘text’", "Rem: 'text'".
@@ -130,7 +131,7 @@ const PARTICLES = /^(a|an|and|of|the|in|with|from|to|at|on|de|van|von|el|la|le|d
 // a new line after a closing mark, a slash or a dash; after a comma ("…here, Roz-chi: “…") it is quoted speech.
 // Labels here may name a group ("Rachins & Gaston").
 const GROUP = String.raw`(?:${NAME})(?:\s+(?:&|and)\s+(?:${NAME}))*`;
-const NEXT_LABEL = new RegExp(String.raw`(?<=[\]」』”"―—])\s*(?:\/\s*)?(?=(${GROUP})\s*[:：]\s*[\[「『“"])`, 'gu');
+const NEXT_LABEL = new RegExp(String.raw`(?<=[\]」』”"―—>])\s*(?:\/\s*)?(?=(${GROUP})\s*[:：]\s*[\[「『“"<])`, 'gu');
 // Another speaker's whole bracketed line in the middle of one, after any word: "Petra: [AAAA Aldebaran: [――Play
 // ball.] AAAA]". The text after it is the first speaker's again. Brackets only, and the inner line must close.
 const NESTED_LABEL = new RegExp(String.raw`(?<=[^\s,，、:：&])\s+(?=(${GROUP})\s*[:：]\s*\[)`, 'gu');
@@ -214,8 +215,14 @@ export function classifyBlock(text) {
   // ch. 49–50). Elsewhere «» mark terms («Witch’s Curse»), so a « paragraph is speech only when its first « closes
   // at the end: "«Pain» and «Death» and «Fear»" stays narration.
   const first = t[0];
-  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2 && (first !== '«' || spanEnd(t, 0) === t.length - 1)) {
+  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2 && (!'«<'.includes(first) || spanEnd(t, 0) === t.length - 1)) {
     return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
+  }
+  // <...> in Arc 4's PDFs: telepathy, the tomb's voice, words remembered or written. A run of them ("<…> <…>") is
+  // one line each (splitRunTogether); one cut off at the end of a chapter ("<Witness the uncomeatable—") still counts.
+  // "<<Author's note>>" and narration with a <term> inside stay narration.
+  if (ANGLE_RUN.test(t) || /^<[^<>]*[\p{L}\p{N}][^<>]*$/u.test(t)) {
+    return { type: 'dialogue', speaker: null, text: t.replace(/^<|>$/g, '').trim() };
   }
   // Double-quoted speech with the marks mixed or lost (Arc 3's Google Docs chapters): "…”, “…", “…“, punctuation
   // after the closing mark ("…”. ……", "…”!"), a quote inside it ("…"word”.), or a paragraph of speech that never
@@ -289,6 +296,9 @@ function splitRunTogether(s) {
     return [s];
   }
   if (s.type !== 'dialogue') return [s];
+  // A run of <…> lines (classifyBlock took off the outer marks): "What the hell…!> <You think…> <Good…".
+  const angles = /^[^<>]+(?:>\s*<[^<>]+)+$/.test(s.text) ? s.text.split(/>\s*</).map(p => p.trim()) : null;
+  if (angles) return angles.map(text => ({ ...s, text }));
   const quotes = splitQuotes(s.text);
   if (quotes.length > 1) return quotes.flatMap(text => splitRunTogether({ ...s, text }));
   if (!s.speaker) return [s];
