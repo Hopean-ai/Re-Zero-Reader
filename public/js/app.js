@@ -305,6 +305,7 @@ function render() {
   frag.push(`${endNav()}
     <p class="note" style="text-align:center">${chapter.kind === 'mtl'
     ? `Machine translation by ${SERVICE_NAMES[chapter.mtl?.model] ? (chapter.mtl.services ?? [chapter.mtl.model]).map(n => SERVICE_NAMES[n] ?? n).join(' and ') : `Claude${chapter.mtl?.model ? ` (${esc(chapter.mtl.model)})` : ''}`} of the Japanese web novel (${link('ncode.syosetu.com')}), with names and terms from the Witch Cult Translations style guide.${labelCredit(chapter.mtl)} <button class="small" id="mtlRedo">Translate again</button>`
+    : chapter.host === 'chosozo.com' ? `AI translation of the Japanese web novel by Chosozo (${link('chosozo.com')}).`
     : `Translation: ${link(chapter.host)}`}</p>`);
   root.innerHTML = frag.join('');
   elByPos = [...root.querySelectorAll('[data-p]')];
@@ -380,7 +381,7 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   } catch (e) {
     if (nav !== navSeq) return;
     // A machine-translated chapter that now has a real translation: continue there.
-    if (e.info?.replacedBy) { toast('This chapter now has an English translation by a translator'); return openChapter(e.info.replacedBy, -1, { autoplay: autoplay || wasPlaying }); }
+    if (e.info?.replacedBy) { toast(/^chosozo--/.test(e.info.replacedBy) ? 'This chapter now comes from Chosozo’s translation' : 'This chapter now has an English translation by a translator'); return openChapter(e.info.replacedBy, -1, { autoplay: autoplay || wasPlaying }); }
     $('#reader').innerHTML = `<p class="hint">Couldn't load this chapter: ${esc(e.message)}<br><br><button class="btn" id="retry">Try again</button></p>`;
     $('#retry').onclick = () => openChapter(id, segI, { autoplay });
     return;
@@ -556,6 +557,7 @@ const SOURCES = {
   'remonwater.wordpress.com': ['Remonwater', 'Remonwater’s translation (WordPress)'],
   'pandemoniumtranslations.com': ['Pandemonium', 'Pandemonium Translations'],
   'translationchicken.com': ['Translation Chicken', 'Translation Chicken'],
+  'chosozo.com': ['Chosozo', 'Chosozo: AI translation of the Japanese web novel'],
 };
 function sourceLabel(c) {
   if (c.kind === 'mtl') return { label: 'Machine translation', title: 'Machine-translated from the Japanese web novel: no English translation yet', tone: 'mtl' };
@@ -1126,8 +1128,8 @@ function autoStart() {
   await sync.init(); // may deliver a newer position from another device into pendingRemote
   const fromOther = pendingRemote && (!progress || (pendingRemote.at ?? 0) > (progress.at ?? 0));
   if (fromOther) progress = pendingRemote;
-  // An MTL chapter missing from the list has been replaced by a real translation; openChapter follows it there.
-  const startId = progress?.chapterId && (toc.chapters.some(c => c.id === progress.chapterId) || /^mtl--/.test(progress.chapterId)) ? progress.chapterId : toc.chapters[0].id;
+  // An MTL (or Chosozo) chapter missing from the list has been replaced by another translation; openChapter follows it there.
+  const startId = progress?.chapterId && (toc.chapters.some(c => c.id === progress.chapterId) || /^(mtl|chosozo)--/.test(progress.chapterId)) ? progress.chapterId : toc.chapters[0].id;
   await openChapter(startId, progress?.i ?? -1);
   if (fromOther && pendingRemote.device && pendingRemote.device !== deviceName()) toast(`Picked up from your ${pendingRemote.device}`);
   else if (progress) toast('Picked up where you left off');

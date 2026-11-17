@@ -22,6 +22,9 @@ export const ALLOWED_URL_PREFIXES = [
   // Re:Zero Apocrypha (the author's side stories moved out of the main novel), for machine-translated side stories.
   'https://ncode.syosetu.com/n9525ii/',
   'https://api.syosetu.com/novelapi/api/',
+  // Chosozo: AI translations of Arc 10 chapters and side stories (shared/chosozo.js).
+  'https://chosozo.com/archive',
+  'https://chosozo.com/chapter/',
 ];
 
 export function isAllowedUrl(u) {

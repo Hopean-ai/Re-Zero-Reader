@@ -17,6 +17,7 @@ import { EXTRA_CHAPTERS } from './extra-chapters.js';
 import { mergeSideStories } from './side-stories.js';
 import { mergeMissing } from './syosetu.js';
 import { handleMtl, mtlChapter, loadJpIndex, mtlTitles, blobs } from './mtl.js';
+import { CHOSOZO_ARCHIVE, CHOSOZO_HOST, parseChosozoArchive, mergeChosozo, chosozoHtml } from './chosozo.js';
 
 const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
 const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
@@ -56,7 +57,7 @@ async function upstream(url, accept = 'text/html', ua = UA, signal) {
   return r;
 }
 
-const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p6`; // p4: side stories added; p5: more side stories; p6: machine-translated side stories
+const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p7`; // p4: side stories added; p5: more side stories; p6: machine-translated side stories; p7: Chosozo
 // Upstream text with two retries for network errors, 5xx, and 403/429 (syosetu sometimes turns away
 // requests from Cloudflare; the retries back off and identify as a regular browser).
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
@@ -94,6 +95,11 @@ async function getToc(env) {
     let replaced = {};
     try {
       ({ chapters, replaced } = mergeMissing(chapters, await loadJpIndex(env, fetchOnce), await mtlTitles(env)));
+    } catch { cacheTtl = 600; }
+    // Chosozo's translation of an episode stands in for our own machine translation of it (shared/chosozo.js).
+    // If its archive can't be read, our own entries stay and the list is rebuilt soon.
+    try {
+      ({ chapters, replaced } = mergeChosozo(chapters, replaced, parseChosozoArchive(await (await upstream(CHOSOZO_ARCHIVE)).text())));
     } catch { cacheTtl = 600; }
     // Side stories go last, at the end of the arc each follows (after its machine-translated chapters).
     chapters = mergeSideStories(chapters);
@@ -145,8 +151,9 @@ export function extractDiv(html, cls) {
 function sourceContent(entry, { url, post, page }) {
   if (post) return { html: post.content, title: stripTags(post.title), modified: post.modified };
   let content = null;
+  if (entry.host === CHOSOZO_HOST) content = chosozoHtml(page);
   // Google Sites has no content wrapper: the story starts at the page's <h2> title, after the site nav.
-  if (entry.host === 'sites.google.com') { const at = page.indexOf('<h2'); content = at === -1 ? null : page.slice(at); }
+  else if (entry.host === 'sites.google.com') { const at = page.indexOf('<h2'); content = at === -1 ? null : page.slice(at); }
   for (const cls of content ? [] : CONTAINERS[entry.host] ?? CONTAINERS.default) {
     content = extractDiv(page, cls);
     if (content) break;
@@ -222,7 +229,8 @@ export async function buildChapter(entry, env, origin, { fresh = false, waitUnti
     // WCT post titles are clean ("Arc 10, Chapter 1 – “Friends”"); other sites often aren't, so keep the TOC title.
     if (entry.kind === 'wp-wct' && got.title) title = got.title;
     modified = got.modified;
-    let blocks = trimBoilerplate(htmlToBlocks(got.html));
+    // Chosozo pages hold only the story (no translator header): a first scene that mentions "support" stays.
+    let blocks = trimBoilerplate(htmlToBlocks(got.html), { header: entry.host !== CHOSOZO_HOST });
     // Side stories on remonwater / Google Docs need the same tidying (bracketed speakers, inline notes).
     if (CURATED_IDS.has(entry.id) || (entry.side && /remonwater|docs\.google/.test(entry.host))) blocks = trimCuratedChapter(blocks);
     if (entry.side) {

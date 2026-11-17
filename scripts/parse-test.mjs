@@ -2,7 +2,7 @@
 // The lines are made up; they only copy the shapes found in the translations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyBlock, blocksToSegments, reclassify, cleanLabel, trimBoilerplate } from '../shared/parse.js';
+import { classifyBlock, blocksToSegments, reclassify, cleanLabel, trimBoilerplate, htmlToBlocks } from '../shared/parse.js';
 import { layoutToParagraphs } from './pdf-paragraphs.mjs';
 
 const said = (line, speaker, text) => assert.deepEqual(classifyBlock(line), { type: 'dialogue', speaker, text }, line);
@@ -219,4 +219,55 @@ test('PDF chapters keep an opening that only looks like a translator header', ()
   const blocks = ['He leans on her for support.', '※ ※ ※', 'A fist cuts the air.'].map(text => ({ tag: 'p', text }));
   assert.equal(trimBoilerplate(blocks).length, 1);
   assert.equal(trimBoilerplate(blocks, { header: false }).length, 3);
+});
+
+// ---------- Chosozo (shared/chosozo.js) ----------
+import { parseChosozoArchive, mergeChosozo, chosozoHtml } from '../shared/chosozo.js';
+
+test('Chosozo: archive list, standing in for machine-translated entries, page to labeled lines', () => {
+  const list = [
+    { arc_number: 10, chapter_number: 27, title: 'Old', slug: 'arc-10-chapter-27', chapter_type: 'main', chapter_subtype: null, wct_url: 'https://witchculttranslation.com/x/' },
+    { arc_number: 10, chapter_number: 28, title: 'What Now', slug: 'arc-10-chapter-28', chapter_type: 'main', chapter_subtype: null, wct_url: null },
+    { arc_number: 10, chapter_number: 28.5, title: 'Brothers “and” Sisters', slug: 'arc-10-interlude-b', chapter_type: 'main', chapter_subtype: 'interlude', wct_url: null },
+    { arc_number: null, chapter_number: null, title: 'Side', slug: 'side-story-x', chapter_type: 'side_story', chapter_subtype: 'bonus', wct_url: null },
+  ];
+  const flight = `1:["$","$L22",null,{"initialChapters":${JSON.stringify(list)}}]`;
+  const html = `<script>self.__next_f.push([1,${JSON.stringify(flight.slice(0, 40))}])</script><script>self.__next_f.push([1,${JSON.stringify(flight.slice(40))}])</script>`;
+  const arch = parseChosozoArchive(html);
+  assert.deepEqual(arch.map(a => [a.num, a.interlude, a.title, !!a.human]), [[27, false, 'Old', true], [28, false, 'What Now', false], [28, true, 'Brothers “and” Sisters', false]]);
+
+  const toc = [
+    { id: 'wct--27', arc: 10, title: 'Chapter 27: Old', kind: 'wp-wct', order: 0 },
+    { id: 'mtl--a10-c28', arc: 10, title: 'Chapter 28: Too Late', kind: 'mtl', order: 1, jp: { num: 28 } },
+    { id: 'mtl--a10-interlude-x', arc: 10, title: 'Interlude: Siblings', kind: 'mtl', order: 2, jp: { piece: 'interlude' } },
+    { id: 'mtl--a10-c29', arc: 10, title: 'Chapter 29: Not on Chosozo yet', kind: 'mtl', order: 3, jp: { num: 29 } },
+  ];
+  const { chapters, replaced } = mergeChosozo(toc, { 'mtl--a10-c27': 'wct--27' }, arch);
+  assert.deepEqual(chapters.map(c => [c.id, c.kind, c.title]), [
+    ['wct--27', 'wp-wct', 'Chapter 27: Old'],
+    ['chosozo--a10-c28', 'html', 'Chapter 28: What Now'],
+    ['chosozo--a10-interlude-x', 'html', 'Interlude: Brothers “and” Sisters'],
+    ['mtl--a10-c29', 'mtl', 'Chapter 29: Not on Chosozo yet'],
+  ]);
+  assert.equal(chapters[1].url, 'https://chosozo.com/chapter/arc-10-chapter-28');
+  assert.equal(replaced['mtl--a10-c28'], 'chosozo--a10-c28');
+  assert.equal(replaced['chosozo--a10-c27'], 'wct--27'); // a Chosozo chapter later replaced by a human translation
+
+  const row = inner => `<div class="para-row"><div class="para-body"><p class="para-text" style="x">${inner}</p></div><div class="para-gutter"></div></div>`;
+  const page = `<div id="para-list"><h2 id="story-part-1" class="part-label">Chapter 1</h2><h3 id="p-2" class="part-title" style="x">Memory</h3><h2 id="p-3" class="section-num">1</h2>`
+    + row('<span class="chapter-speaker" aria-hidden="true">Subaru:<!-- --> </span>&quot;Hey, it&#x27;s me.&quot;')
+    + row('<span class="chapter-speaker" aria-hidden="true">— :<!-- --> </span>&quot;――Who?&quot;')
+    + row('Narration with <em>emphasis</em>.')
+    + '<div class="scene-break"><hr/></div><h2 id="p-9" class="section-num">2</h2>'
+    + row('<span class="chapter-speaker" aria-hidden="true">Toska &amp; Hauroi:<!-- --> </span>&quot;Yes!&quot;')
+    + '</div><div class="report-row">Report</div>';
+  const segs = blocksToSegments(trimBoilerplate(htmlToBlocks(chosozoHtml(page)), { header: false }));
+  assert.deepEqual(segs.map(({ i, ...s }) => s), [
+    { type: 'narration', text: 'Chapter 1: Memory' },
+    { type: 'dialogue', speaker: 'Subaru', text: 'Hey, it\'s me.' },
+    { type: 'dialogue', speaker: null, text: '――Who?' },
+    { type: 'narration', text: 'Narration with emphasis.' },
+    { type: 'break', text: '' },
+    { type: 'dialogue', speaker: 'Toska & Hauroi', text: 'Yes!' },
+  ]);
 });

@@ -91,6 +91,7 @@ Segment shape (stable, index-addressed; Phase 4 progress and Phase 5 audio both 
 | 4 | Witch Cult | **PDF only** → pre-converted | Yes (`Name: “…”`) |
 | 5–10 | Witch Cult | HTML via WordPress REST API | Yes (`Name: [ … ]`, some `Name: 「…」`) |
 | 6 (5 chapters) | TranslationChicken / Eminent | HTML (multi-part stitched) | No |
+| 10 (past WCT's latest) | [Chosozo](https://chosozo.com/archive) (AI translation, `shared/chosozo.js`) | HTML | Yes (`Name: "…"`; `— :` = unnamed) |
 
 The Witch Cult TOC is the backbone. Main-story entries it lacks (prologue / numbered chapters / interludes, matched
 per arc by chapter number or title) are filled from the
@@ -103,6 +104,12 @@ Arc 3 ch. 14–53 live on hosts with no index to read (Google Docs, Google Sites
 `shared/extra-chapters.js` (from Eminent's WN index and Moonblue's site) and merged the same way. Those Google /
 remonwater URLs are allowed by path prefix (`ALLOWED_URL_PREFIXES`), not whole host. Curated chapters also get
 their title line, inline `(T/N: …)` notes, link lines and "Previous Contents Next" nav stripped.
+
+Arc 10 chapters Witch Cult hasn't reached yet come from Chosozo, an AI translation posted soon after each Japanese
+episode: its archive (read with the reading list) swaps each of our own machine-translation entries for its chapter
+of the same episode (`chosozo--…` ids; a saved position on the `mtl--…` id moves over). Episodes Chosozo doesn't have
+yet stay machine-translated. Its terms forbid bulk scraping: a chapter page is fetched only when opened, then kept like
+any other page. Three side stories come from it too (Dawn of the Sword Saint, Scorpion Tale, the Sasageru IF notes).
 
 ### Side stories
 
