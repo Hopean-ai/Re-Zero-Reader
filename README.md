@@ -109,7 +109,7 @@ Arc 10 chapters Witch Cult hasn't reached yet come from Chosozo, an AI translati
 episode: its archive (read with the reading list) swaps each of our own machine-translation entries for its chapter
 of the same episode (`chosozo--…` ids; a saved position on the `mtl--…` id moves over). Episodes Chosozo doesn't have
 yet stay machine-translated. Its terms forbid bulk scraping: a chapter page is fetched only when opened, then kept like
-any other page. Three side stories come from it too (Dawn of the Sword Saint, Scorpion Tale, the Sasageru IF notes).
+any other page. So do the author's Sasageru IF notes (a side story); its two stories from paid Japanese releases are left out.
 
 ### Side stories
 

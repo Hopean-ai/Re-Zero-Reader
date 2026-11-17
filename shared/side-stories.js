@@ -45,10 +45,6 @@ export const SIDE_STORIES = [
   jp('school-4', 4, 'Re:Zero School! Fourth Period', 'n2267be', 511, 'リゼロＥＸ　『学園リゼロ！　４時間目！』'),
   { id: 'side--wrath-if', arc: 5, title: 'IF: Drowning Life in Another World from Zero (Wrath)', url: 'https://pandemoniumtranslations.com/reader/rezero-starting-life-in-another-world/ex/re-zero-ex-drowning-life-in-another-world-from-zero' },
   { id: 'side--gluttony-if', arc: 6, title: 'IF: Patching Together a Life in Another World from Zero (Gluttony)', url: 'https://witchculttranslation.com/2019/04/05/tsugihagu-if-re-patching-together-a-life-in-another-world-from-zero/' },
-  // Chosozo's AI translations (shared/chosozo.js) of two stories the author published outside the web novel, both set
-  // in the Pleiades Watchtower's past: Reid and Alexios ("Alec") first, then Shaula's own story, which meets them again.
-  { id: 'chosozo--side-dawn-of-the-sword-saint', arc: 6, title: 'Dawn of the Sword Saint', url: 'https://chosozo.com/chapter/side-story-dawn-of-the-sword-saint' },
-  { id: 'chosozo--side-scorpion-tale', arc: 6, title: 'Scorpion Tale', url: 'https://chosozo.com/chapter/side-story-ex-scorpion-tale' },
   { id: 'side--azamuku-if', arc: 8, title: 'IF: Deceiving Life in Another World from Zero (Vollachia)', url: 'https://witchculttranslation.com/2026/08/13/azamuku-if-re-deceiving-life-in-another-world-from-zero/' },
   jp('iris-1', 8, 'Iris and the Thorn King (Part 1)', 'n2267be', 676, 'リゼロＥＸ　『アイリスと茨の王』（前編）'),
   jp('iris-2', 8, 'Iris and the Thorn King (Part 2)', 'n2267be', 677, 'リゼロＥＸ　『アイリスと茨の王』（後編）'),
