@@ -14,6 +14,10 @@ Installable PWA (Safari → Share → Add to Home Screen; Chrome/Edge → Instal
 - Auto-advance into the next chapter (next chapter prefetched at 70%), chapter titles read aloud
 - Speed control, themes (dark/sepia/light), text size, screen wake lock, keyboard shortcuts
 - Saves reading position (chapter + line) and settings on the device; previously opened chapters work offline
+- Offline downloads (Chapters → Download: this chapter and the next 4/9/19, or the rest of the arc): text, plus the
+  cloud voice audio when the device uses cloud voices (generated then, with the current voices; kept in the service
+  worker's `rzr-offline-v1` cache, with each chapter's audio plan so playback starts with no connection; `js/offline.js`).
+  Chapters not translated yet are skipped, never translated. Offline, device voices use only on-device voices
 
 Files: `js/app.js` (UI), `js/speech.js` (engine), `js/voices.js` (casting), `js/text.js` (pronunciation, cleanup,
 chunking), `js/store.js` (device storage), `sw.js` (offline), `inspector.html` (Phase 1 parse inspector).

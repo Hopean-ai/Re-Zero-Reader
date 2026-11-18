@@ -7,6 +7,7 @@
 
 import { silence, parseHeader, MOCK_FORMAT } from './mp3.js';
 import { CHARACTERS, hash } from './voices.js';
+import { OFFLINE } from './offline.js';
 
 export const voiceType = (name = '') => /Chirp3-HD/i.test(name) ? 'chirp3hd' : /Neural2/i.test(name) ? 'neural2' : /Wavenet/i.test(name) ? 'wavenet' : 'other';
 export const TYPE_LABEL = { wavenet: 'WaveNet', neural2: 'Neural2', chirp3hd: 'Chirp 3: HD' };
@@ -128,8 +129,14 @@ class Job {
         if (r.contentHash && this.chapter.contentHash && r.contentHash !== this.chapter.contentHash) throw Object.assign(new Error('This chapter was updated'), { stale: r.contentHash });
         Object.assign(this, { id: r.job, parts: r.parts, size: r.size, chars: r.chars }); for (const x of r.ready) this.ready.set(x.k, x); this.p.status(this); this.p.onUsage?.(r.usage); return this;
       })
-      .catch(e => { this.initP = null; throw e; });
+      .catch(async e => {
+        // No network (or no answer): a chapter downloaded for offline plays the audio it was downloaded with.
+        const saved = !e.stale && await this.p.savedPlan?.(this.chapter);
+        if (saved) { this.offline = true; Object.assign(this, { id: saved.job, parts: saved.parts, size: saved.size, chars: saved.chars }); for (const x of saved.ready) this.ready.set(x.k, x); this.p.status(this); return this; }
+        this.initP = null; throw e;
+      });
   }
+  partUrl(k) { return `${this.p.api}/audio/part/${this.id}/p${k}.${this.ready.get(k)?.kind === 'mix' ? 'bin' : 'mp3'}?o=${encodeURIComponent(this.p.ownerId ?? '')}`; }
   part(k) {
     if (this.ready.has(k)) return Promise.resolve(this.ready.get(k));
     if (!this.pending.has(k)) {
@@ -142,7 +149,7 @@ class Job {
   blob(k) {
     if (!this.blobs.has(k)) {
       const mix = this.ready.get(k)?.kind === 'mix';
-      this.blobs.set(k, fetch(`${this.p.api}/audio/part/${this.id}/p${k}.${mix ? 'bin' : 'mp3'}?o=${encodeURIComponent(this.p.ownerId ?? '')}`)
+      this.blobs.set(k, fetch(this.partUrl(k))
         .then(r => { if (!r.ok) throw new Error(`audio ${r.status}`); return mix ? r.arrayBuffer() : r.blob(); })
         .then(b => mix ? buildMixPcm(new Uint8Array(b), this.ready.get(k)) : new Blob([b], { type: 'audio/mpeg' }))
         .catch(e => { this.blobs.delete(k); throw e; }));
@@ -356,6 +363,28 @@ export class CloudPlayer {
     if (!chapter || this.jobs.has(chapter.id) && this.jobs.get(chapter.id).initP) return;
     const j = this.jobFor(chapter);
     j.init().then(() => j.part(0)).then(() => j.blob(0)).catch(e => { if (e.stale) this.dropStale(chapter, e.stale); });
+  }
+
+  // Chapters → Download: generates every part of the chapter's audio (with the voices this device uses now) and keeps
+  // the files in the offline cache. onPart(k done, parts, bytes). Returns the plan the player needs to start offline.
+  async download(chapter, onPart) {
+    const job = new Job(this, chapter);
+    await job.init();
+    if (job.offline) throw new Error('No connection');
+    const cache = await caches.open(OFFLINE);
+    for (let k = 0; k < job.parts; k++) {
+      await job.part(k);
+      const url = job.partUrl(k), key = new URL(url, location.href); key.search = '';
+      let hit = await cache.match(key.href);
+      if (!hit) {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`audio ${r.status}`);
+        await cache.put(key.href, r.clone());
+        hit = r;
+      }
+      onPart?.(k + 1, job.parts, +(hit.headers.get('content-length') ?? 0) || (await hit.blob()).size);
+    }
+    return { job: job.id, contentHash: chapter.contentHash, parts: job.parts, size: job.size, chars: job.chars, ready: [...job.ready.values()] };
   }
 
   async sample(text, prof) {

@@ -5,13 +5,14 @@ import * as store from './store.js';
 import { Sync, newCode, normalizeCode, deviceName } from './sync.js';
 import { PRESET_CAST } from './presets.js';
 import { speakerColor } from './speaker-colors.js';
+import * as offline from './offline.js';
 import { CloudPlayer, cloudAutoCast, cloudRoleDefaults, voiceType, supportsPitch, TYPE_LABEL } from './cloud.js';
 
 const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-18.1';
+export const APP_VERSION = '2026-11-18.2';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -241,6 +242,7 @@ const cloud = new CloudPlayer({
   api: API,
   code: () => sync.code,
   planFor: cloudPlanFor,
+  savedPlan: ch => offline.savedPlan(ch),
   canHold: () => settings.lockResume && cloudOn(),
   rules: () => rules,
   onIndex: p => onIndex(p),
@@ -382,7 +384,8 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
     if (nav !== navSeq) return;
     // A machine-translated chapter that now has a real translation: continue there.
     if (e.info?.replacedBy) { toast(/^chosozo--/.test(e.info.replacedBy) ? 'This chapter now comes from Chosozo’s translation' : 'This chapter now has an English translation by a translator'); return openChapter(e.info.replacedBy, -1, { autoplay: autoplay || wasPlaying }); }
-    $('#reader').innerHTML = `<p class="hint">Couldn't load this chapter: ${esc(e.message)}<br><br><button class="btn" id="retry">Try again</button></p>`;
+    const noNet = !navigator.onLine || e instanceof TypeError; // fetch's own failure: no connection
+    $('#reader').innerHTML = `<p class="hint">${noNet ? 'No connection, and this chapter isn’t downloaded. Chapters → Download keeps chapters for reading offline.' : `Couldn't load this chapter: ${esc(e.message)}`}<br><br><button class="btn" id="retry">Try again</button></p>`;
     $('#retry').onclick = () => openChapter(id, segI, { autoplay });
     return;
   }
@@ -544,7 +547,7 @@ function renderToc() {
   if (arcs.side) groups.push(['side', arcs.side]);
   $('#tocList').innerHTML = groups.map(([a, list]) => `
     <details data-arc="${a}"><summary>${a === 'side' ? 'Side stories' : `Arc ${a}`}<span>${list.length}</span></summary>
-    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.side ? (sideSection() ? `<small class="src src-side" title="Read after Arc ${c.arc}">After Arc ${c.arc}</small>` : '<small class="src src-side" title="Side story: not part of the main story">Side story</small>') : ''}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}</a>`; }).join('')}
+    ${list.map(c => { const s = sourceLabel(c); return `<a href="#" data-id="${esc(c.id)}">${esc(c.title)}${c.side ? (sideSection() ? `<small class="src src-side" title="Read after Arc ${c.arc}">After Arc ${c.arc}</small>` : '<small class="src src-side" title="Side story: not part of the main story">Side story</small>') : ''}${s ? `<small class="src src-${s.tone}" title="${esc(s.title)}">${esc(s.label)}</small>` : ''}${offline.has(c.id) ? '<small class="dl" title="Downloaded: works offline">✓ offline</small>' : ''}</a>`; }).join('')}
     </details>`).join('');
   markTocCurrent();
 }
@@ -583,6 +586,66 @@ $('#tocFilter').addEventListener('input', e => {
     d.querySelectorAll('a').forEach(a => { const m = !q || a.textContent.toLowerCase().includes(q); a.hidden = !m; any ||= m; });
     d.hidden = !any; if (q) d.open = any;
   });
+});
+
+// ---------- offline downloads ----------
+// Chapters → Download: this chapter and the ones after it in reading order, text and (with cloud voices on this
+// device) their audio, for reading and listening with no connection. Chapters not translated yet are skipped, so a
+// download never starts a machine translation.
+let dlRun = null;                            // {cancel, state} while downloading
+const fmtMB = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`;
+function dlTargets(how) {
+  const list = sideSection() ? readingOrder() : toc.chapters;
+  const at = Math.max(0, list.findIndex(c => c.id === chapter?.id));
+  const rest = list.slice(at);
+  if (how === 'arc') return rest.filter(c => c.arc === list[at].arc && !!c.side === !!list[at].side).map(c => c.id);
+  return rest.slice(0, +how).map(c => c.id);
+}
+async function renderDl() {
+  const box = $('#dlBox'); if (!box || !toc) return;
+  const audio = cloudOn();
+  if (dlRun) {
+    const st = dlRun.state ?? {}, c = toc.chapters.find(x => x.id === st.id);
+    box.innerHTML = `<div class="dl-row"><span class="dl-msg">Downloading ${Math.min((st.n ?? 0) + 1, st.total ?? 1)} of ${st.total ?? '…'}${c ? `: ${esc(c.title)}` : ''}${st.stage === 'audio' ? ` · audio ${st.k} of ${st.parts}` : ''}</span><button class="small" id="dlStop">Stop</button></div>
+      <p class="note">Keep the app open until it finishes.</p>`;
+    return;
+  }
+  const sum = await offline.summary();
+  const arc = chapter?.side ? 'Rest of these side stories' : `Rest of Arc ${chapter?.arc ?? ''}`;
+  box.innerHTML = `<div class="dl-row">
+      <select id="dlHow" aria-label="Chapters to download">${[['5', 'This and next 4 chapters'], ['10', 'This and next 9'], ['20', 'This and next 19'], ['arc', arc]].map(([v, l]) => `<option value="${v}" ${v === (settings.dlHow ?? '5') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <button class="small" id="dlGo">Download</button>
+    </div>
+    <p class="note">${sum.count ? `${sum.count} chapter${sum.count === 1 ? '' : 's'} downloaded (${fmtMB(sum.bytes)}${sum.audio ? `, ${sum.audio} with cloud voice audio` : ''}). <button class="small" id="dlClear">Remove downloads</button>` : `For reading and listening offline${audio ? ', with the cloud voice audio' : ' with device voices'}. Chapters not translated yet are skipped.`}</p>`;
+}
+async function startDownload() {
+  const how = $('#dlHow').value; settings.dlHow = how; saveSettings();
+  const ids = dlTargets(how), withAudio = cloudOn();
+  let stop = false;
+  dlRun = { cancel: () => { stop = true; }, state: { n: 0, total: ids.length } };
+  renderDl();
+  let r;
+  try {
+    if (withAudio) await ensureOwnerId();
+    r = await offline.download(ids, {
+      api: API, withAudio, cloud, cancelled: () => stop,
+      headers: () => (sync.code ? { 'x-sync-code': sync.code } : {}),
+      onProgress: st => { dlRun.state = st; renderDl(); },
+    });
+  } catch (e) { r = { error: e.message }; }
+  dlRun = null;
+  renderToc(); renderDl();
+  if (r.error) return toast(`Download stopped: ${r.error}`, { ms: 6000 });
+  const parts = [`${r.done} chapter${r.done === 1 ? '' : 's'} downloaded`];
+  if (r.skipped.length) parts.push(`${r.skipped.length} not translated yet, skipped (open ${r.skipped.length === 1 ? 'it' : 'them'} to translate)`);
+  if (r.failed.length) parts.push(`${r.failed.length} couldn’t be loaded`);
+  if (r.audioError) parts.push(`audio stopped: ${r.audioError}`);
+  toast(parts.join('. '), { ms: r.skipped.length || r.failed.length || r.audioError ? 8000 : 3000 });
+}
+$('#dlgChapters').addEventListener('click', async e => {
+  if (e.target.id === 'dlGo' && !dlRun) startDownload();
+  if (e.target.id === 'dlStop') { dlRun?.cancel(); e.target.disabled = true; e.target.textContent = 'Stopping…'; }
+  if (e.target.id === 'dlClear' && confirm('Remove all downloaded chapters from this device?')) { await offline.removeAll(); renderToc(); renderDl(); }
 });
 
 // ---------- voices sheet ----------
@@ -1085,7 +1148,7 @@ document.querySelectorAll('dialog.sheet').forEach(d => {
   d.querySelector('.close').onclick = () => d.close();
   d.addEventListener('click', e => { if (e.target === d) d.close(); }); // tap backdrop
 });
-$('#btnChapters').onclick = () => openSheet('#dlgChapters', () => { markTocCurrent(); setTimeout(() => document.querySelector('#tocList a.cur')?.scrollIntoView({ block: 'center' }), 50); });
+$('#btnChapters').onclick = () => openSheet('#dlgChapters', () => { renderDl(); markTocCurrent(); setTimeout(() => document.querySelector('#tocList a.cur')?.scrollIntoView({ block: 'center' }), 50); });
 $('#btnVoices').onclick = () => openSheet('#dlgVoices', () => { renderCast(); renderPron(); renderCloud(); });
 $('#btnSettings').onclick = () => openSheet('#dlgSettings', renderSettings);
 document.querySelectorAll('.tabs [data-tab]').forEach(b => b.onclick = () => {
@@ -1123,6 +1186,7 @@ function autoStart() {
   ]);
   voices = v; voiceByURI = new Map(voices.map(x => [x.voiceURI, x]));
   toc = t; if (!toc) return;
+  await offline.init();
   renderToc();
   progress = localProgress;
   await sync.init(); // may deliver a newer position from another device into pendingRemote

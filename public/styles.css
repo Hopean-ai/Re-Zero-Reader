@@ -93,6 +93,13 @@ dialog::backdrop { background: rgba(0,0,0,.5); }
 .toc a small { color: var(--muted); margin-left: .35rem; }
 .toc a small.src { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--line); vertical-align: middle; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; }
 .toc a small.src-mtl { color: var(--accent); border-color: var(--accent); }
+.toc a small.dl { font-size: 11px; color: var(--accent); white-space: nowrap; }
+.sheet .dl-box { padding: 0 1.25rem; }
+.dl-box .small { color: var(--text); }
+.dl-box .note { margin: .35rem 0 .6rem; }
+.dl-row { display: flex; gap: .5rem; align-items: center; }
+.dl-row select { flex: 1; min-width: 0; padding: .45rem .5rem; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 15px; }
+.dl-row .dl-msg { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .toc a small.src-side { color: var(--muted); border-style: dashed; margin-right: .3rem; }
 
 /* Cast / pronunciation / settings rows */

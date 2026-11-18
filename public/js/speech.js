@@ -110,7 +110,8 @@ export class Reader {
       if (k >= chunks.length) return next(((item.type === 'heading' ? 800 : 280) + (leadsWithEllipsis(this.items[p + 1]?.text) ? LEAD_PAUSE * 1000 : 0)) / this.rate);
       const text = chunks[k++];
       const u = new SpeechSynthesisUtterance(text);
-      if (prof.voice) { u.voice = prof.voice; u.lang = prof.voice.lang; }
+      // Network voices (Chrome's "Google …", Edge's "Online (Natural)") say nothing offline: the system voice reads instead.
+      if (prof.voice && (prof.voice.localService !== false || navigator.onLine)) { u.voice = prof.voice; u.lang = prof.voice.lang; }
       u.pitch = clamp(prof.pitch ?? 1, 0, 2);
       const { want, rate } = this.rateFor(prof);
       u.rate = rate;
