@@ -26,6 +26,7 @@ export async function summary() {
 }
 export async function removeAll() {
   index = {}; save();
+  await self.rzrDesktop?.clearDownloads();
   if ('caches' in self) await caches.delete(OFFLINE);
 }
 
@@ -43,7 +44,7 @@ export async function download(ids, { api, headers, withAudio, cloud, onProgress
     onProgress?.({ n, total: ids.length, id, stage: 'text' });
     let ch;
     try {
-      const r = await fetch(url, { headers: headers(), cache: 'no-store' });
+      const r = await fetch(url, { headers: { ...headers(), 'x-rzr-download': '1' }, cache: 'no-store' }); // the desktop program saves it to its folder
       if (r.status === 202) { res.skipped.push(id); continue; }       // not translated yet: left for you to open
       const body = await r.clone().json();
       if (!r.ok || body.error) { res.failed.push(id); continue; }

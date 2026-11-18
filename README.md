@@ -500,3 +500,14 @@ measured, not documented by Google; if Google changes it, the meter still stops 
 - Google only returns Chirp 3: HD MP3 at 32 kbps at every sample rate (WaveNet/Neural2 get 64 kbps), which cuts the 8–12 kHz band by about 16 dB, so Chirp sounded muddy. On devices that can decode Ogg Opus (Safari/iOS 18.4+, Chrome, Edge, Firefox), Chirp lines are now requested as Opus. Parts containing them are stored as back-to-back clips (`p<k>.bin` + `segs` in `p<k>.json`), decoded on the device and played as 24 kHz WAV, which also makes starting at a line exact. Other parts are unchanged MP3. Older devices keep the MP3 path automatically.
 - Device voice speed is now learned by feedback per voice and per speed setting (Safari maps rate unevenly: strong below 1, weak above 1). Each sentence is timed and the rate nudged until it matches the cloud pace; the result is saved per device.
 - The app shell is now network-first, so updates load on the next launch; the version is shown in Settings.
+
+## Desktop program (Windows)
+
+`desktop/` is an Electron program that opens the live site in its own window. Every request to the site goes through
+`desktop/main.js`: online it comes from Cloudflare as usual; chapters and cloud voice audio downloaded with
+Chapters → Download are also written as files to `Documents/Re-Zero Reader` (`Chapters/`, `Audio/`; the portable .exe
+uses a `Re-Zero Reader downloads` folder next to itself), together with a copy of the app (`App files/`, refreshed on
+every launch), and served from there with no connection. The page sees `window.rzrDesktop` (preload.js): no service
+worker, audio not duplicated in the browser cache, "Open folder" in the Chapters sheet. Built by
+`.github/workflows/desktop.yml` (Windows runner) onto the `desktop-latest` release; only needs rebuilding when
+`desktop/` changes. Local run: `cd desktop && npm install && npm start` (`REZERO_SITE=http://localhost:8787` for the dev server).

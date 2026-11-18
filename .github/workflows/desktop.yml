@@ -1,0 +1,40 @@
+name: Desktop program (Windows)
+
+# Builds the Windows installer and portable .exe of the desktop program (desktop/) and puts them on the
+# "desktop-latest" release. The program loads the live site, so it only needs rebuilding when desktop/ changes.
+on:
+  push:
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run dist:win
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: re-zero-reader-windows
+          path: desktop/dist/*.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: Re-Zero Reader for Windows
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          body: |
+            Desktop program for Windows. Download **Re-Zero-Reader-Setup-…exe** to install it (Start menu + desktop shortcut),
+            or **Re-Zero-Reader-Portable-…exe** to run it from any folder without installing.
+            Windows may warn that the app is from an unknown publisher: More info → Run anyway.
+          files: desktop/dist/*.exe

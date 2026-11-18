@@ -375,6 +375,12 @@ export class CloudPlayer {
     for (let k = 0; k < job.parts; k++) {
       await job.part(k);
       const url = job.partUrl(k), key = new URL(url, location.href); key.search = '';
+      if (window.rzrDesktop) {               // the desktop program keeps audio as files in its folder instead
+        const r = await fetch(url, { headers: { 'x-rzr-download': '1' } });
+        if (!r.ok) throw new Error(`audio ${r.status}`);
+        onPart?.(k + 1, job.parts, (await r.blob()).size);
+        continue;
+      }
       let hit = await cache.match(key.href);
       if (!hit) {
         const r = await fetch(url);

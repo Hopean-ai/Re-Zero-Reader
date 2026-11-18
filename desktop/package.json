@@ -1,0 +1,50 @@
+{
+  "name": "rezero-reader-desktop",
+  "productName": "Re-Zero Reader",
+  "version": "1.0.0",
+  "description": "Re:Zero Reader as a desktop program, with chapter downloads saved in a folder",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "com.rezero.reader",
+    "productName": "Re-Zero Reader",
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Re-Zero-Reader-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Re-Zero-Reader-Portable-${version}.exe"
+    }
+  }
+}

@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-18.2';
+export const APP_VERSION = '2026-11-18.3';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -616,7 +616,7 @@ async function renderDl() {
       <select id="dlHow" aria-label="Chapters to download">${[['5', 'This and next 4 chapters'], ['10', 'This and next 9'], ['20', 'This and next 19'], ['arc', arc]].map(([v, l]) => `<option value="${v}" ${v === (settings.dlHow ?? '5') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
       <button class="small" id="dlGo">Download</button>
     </div>
-    <p class="note">${sum.count ? `${sum.count} chapter${sum.count === 1 ? '' : 's'} downloaded (${fmtMB(sum.bytes)}${sum.audio ? `, ${sum.audio} with cloud voice audio` : ''}). <button class="small" id="dlClear">Remove downloads</button>` : `For reading and listening offline${audio ? ', with the cloud voice audio' : ' with device voices'}. Chapters not translated yet are skipped.`}</p>`;
+    <p class="note">${sum.count ? `${sum.count} chapter${sum.count === 1 ? '' : 's'} downloaded (${fmtMB(sum.bytes)}${sum.audio ? `, ${sum.audio} with cloud voice audio` : ''}). <button class="small" id="dlClear">Remove downloads</button>` : `For reading and listening offline${audio ? ', with the cloud voice audio' : ' with device voices'}. Chapters not translated yet are skipped.`}</p>${window.rzrDesktop ? `<p class="note">Saved as files in ${esc(window.rzrDesktop.folder)}. <button class="small" id="dlFolder">Open folder</button></p>` : ''}`;
 }
 async function startDownload() {
   const how = $('#dlHow').value; settings.dlHow = how; saveSettings();
@@ -644,6 +644,7 @@ async function startDownload() {
 }
 $('#dlgChapters').addEventListener('click', async e => {
   if (e.target.id === 'dlGo' && !dlRun) startDownload();
+  if (e.target.id === 'dlFolder') window.rzrDesktop?.openFolder();
   if (e.target.id === 'dlStop') { dlRun?.cancel(); e.target.disabled = true; e.target.textContent = 'Stopping…'; }
   if (e.target.id === 'dlClear' && confirm('Remove all downloaded chapters from this device?')) { await offline.removeAll(); renderToc(); renderDl(); }
 });
@@ -1199,6 +1200,8 @@ function autoStart() {
   else if (progress) toast('Picked up where you left off');
   if (!reader.supported) toast('This browser has no read-aloud support');
   if (new URLSearchParams(location.search).has('play')) autoStart();
-  if (!window.API_BASE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // The desktop program serves the app and downloads itself (desktop/main.js), so no service worker there.
+  if (window.rzrDesktop) navigator.serviceWorker?.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+  else if (!window.API_BASE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 window.__rzr = { cloud, deviceReader }; // debugging/tests
