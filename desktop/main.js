@@ -6,7 +6,7 @@ const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu } = require('ele
 const path = require('node:path');
 const fs = require('node:fs');
 
-const SITE = process.env.REZERO_SITE || 'https://rezero-reader.pages.dev';
+const SITE = process.env.REZERO_SITE || 'https://rezero-reader-aew.pages.dev';
 const ORIGIN = new URL(SITE).origin;
 const WAIT_MS = 8000;                                   // a slow network gives way to the saved copy after this
 

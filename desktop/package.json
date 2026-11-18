@@ -1,7 +1,7 @@
 {
   "name": "rezero-reader-desktop",
   "productName": "Re-Zero Reader",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Re:Zero Reader as a desktop program, with chapter downloads saved in a folder",
   "main": "main.js",
   "private": true,
