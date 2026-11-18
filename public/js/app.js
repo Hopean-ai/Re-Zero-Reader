@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-18.3';
+export const APP_VERSION = '2026-11-18.4';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -1180,11 +1180,19 @@ function autoStart() {
   rules = await store.load('rules', null) ?? structuredClone(DEFAULT_RULES);
   compiled = compileRules(rules);
   applySettings();
+  // The chapter list saved on this device is used straight away; the server's list replaces it (and is saved) as soon
+  // as it arrives, so a new chapter shows up within seconds and a missing connection never leaves the list empty.
+  const savedToc = await store.load('toc', null);
+  const freshToc = getJSON(`${API}/toc`).then(x => { if (x?.chapters?.length) store.save('toc', x); return x; });
   const [v, t, localProgress] = await Promise.all([
     loadVoices(),
-    getJSON(`${API}/toc`).catch(e => { $('#reader').innerHTML = `<p class="hint">Couldn't load the table of contents: ${esc(e.message)}</p>`; return null; }),
+    savedToc?.chapters?.length ? savedToc : freshToc.catch(e => { $('#reader').innerHTML = `<p class="hint">Couldn't load the table of contents: ${esc(e.message)}</p>`; return null; }),
     store.load('progress', null),
   ]);
+  if (t === savedToc) freshToc.then(x => {
+    if (!x?.chapters?.length || JSON.stringify(x.chapters) === JSON.stringify(toc?.chapters)) return;
+    toc = x; renderToc(); if (chapter && !isPending(chapter)) renderHeader();
+  }).catch(() => {});
   voices = v; voiceByURI = new Map(voices.map(x => [x.voiceURI, x]));
   toc = t; if (!toc) return;
   await offline.init();
