@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyBlock, blocksToSegments, reclassify, cleanLabel, trimBoilerplate, htmlToBlocks } from '../shared/parse.js';
 import { layoutToParagraphs } from './pdf-paragraphs.mjs';
+import { recaseCaps } from './pdf-caps.mjs';
 
 const said = (line, speaker, text) => assert.deepEqual(classifyBlock(line), { type: 'dialogue', speaker, text }, line);
 const narration = line => assert.equal(classifyBlock(line).type, 'narration', line);
@@ -228,6 +229,25 @@ test('PDF: small capitals with their first letter set twice', () => {
   assert.deepEqual(pdf([['Lio: “I am Bishop of Sloth—Kiri ROMANÉ', '                               OMANÉE-CONTI!”']]), ['Lio: “I am Bishop of Sloth—Kiri ROMANÉE-CONTI!”']);
   assert.deepEqual(pdf([['Lio: “IIN, DEED.”']]), ['Lio: “IN, DEED.”']);
   assert.deepEqual(pdf([['LOVE LOVE LOVE LOVE', '      LOVE LOVE']]), ['LOVE LOVE LOVE LOVE LOVE LOVE']);
+});
+
+test('PDF: words in capitals become a quotation in normal case', () => {
+  const c = recaseCaps;
+  assert.equal(c('They reach the SANCTUARY at dawn.'), 'They reach the ‘Sanctuary’ at dawn.');
+  assert.equal(c("The only offer I'll heed is I'LL DO EVERYTHING EXACTLY AS ROSWAAL SAYS TO. Nothing else."),
+    "The only offer I'll heed is ‘I'll do everything exactly as Roswaal says to.’ Nothing else.");
+  assert.equal(c('She has not faced her PAST.'), 'She has not faced her ‘Past’.');            // one word: capital, stop outside
+  assert.equal(c("The SANCTUARY's walls. TRIAL. I think so."), "The ‘Sanctuary's’ walls. ‘Trial’. I think so.");
+  assert.equal(c('He took the TRIAL, RETURN BY DEATH and all.'), 'He took the ‘Trial, Return by Death’ and all.');
+  assert.equal(c('the WITCH OF GREED'), 'the ‘Witch of Greed’');
+  assert.equal(c('what am I DOING!? What have I DONE?'), 'what am I ‘Doing’!? What have I ‘Done’?');
+  assert.equal(c('—ROSWAAAAAL!!'), '—‘Roswaaaaal’!!');
+  assert.equal(c('Lio: S-SANCTUARY!?'), 'Lio: ‘S-Sanctuary’!?');
+  assert.equal(c("Kiri says 'WITCH OF ENVY,' and stops."), "Kiri says 'Witch of Envy,' and stops."); // already quoted
+  assert.equal(c("leavin' SANCTUARY. N' I'm off"), "leavin' ‘Sanctuary’. N' I'm off");
+  assert.equal(c("Done. 'S WINBROOK QUALIFIES THE WARRIOR."), "Done. 's ‘Winbrook qualifies the warrior.’");
+  for (const t of ['I-I, I... I', 'my HP and MP, 8AM, the TV', 'EMK (Emilia-tan Maji Koakuma)', 'as of A4-C3.', 'A, B, C, and D'])
+    assert.equal(c(t), t);
 });
 
 test('PDF chapters keep an opening that only looks like a translator header', () => {

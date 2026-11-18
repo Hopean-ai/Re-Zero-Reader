@@ -12,6 +12,7 @@ import os from 'node:os';
 import { handleApi } from '../shared/api.js';
 import { blocksToSegments, trimBoilerplate, contentHash, summarize } from '../shared/parse.js';
 import { layoutToParagraphs } from './pdf-paragraphs.mjs';
+import { recaseCaps } from './pdf-caps.mjs';
 
 const opt = name => { const k = process.argv.indexOf(name); return k === -1 ? null : process.argv[k + 1]; };
 const OUT = opt('--out') ?? 'public/data/pdf';
@@ -66,6 +67,7 @@ for (const [url, entries] of byPdf) {
   for (let i = 0; i < entries.length && i < chapters.length; i++) {
     const e = entries[i], c = chapters[i];
     const segments = blocksToSegments(trimBoilerplate(c.blocks, { header: false }));
+    for (const s of segments) s.text = recaseCaps(s.text); // SANCTUARY → ‘Sanctuary’
     const out = { id: e.id, title: e.title, pdfHeading: c.heading, sourceUrl: url, contentHash: await contentHash(segments), stats: summarize(segments), segments };
     await fs.writeFile(path.join(OUT, `${e.id}.json`), JSON.stringify(out));
     written++;
