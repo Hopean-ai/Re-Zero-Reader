@@ -41,10 +41,10 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Re-Zero-Reader-Setup-${version}.exe"
+      "artifactName": "Re-Zero-Reader-Setup.exe"
     },
     "portable": {
-      "artifactName": "Re-Zero-Reader-Portable-${version}.exe"
+      "artifactName": "Re-Zero-Reader-Portable.exe"
     }
   }
 }

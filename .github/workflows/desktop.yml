@@ -34,7 +34,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           make_latest: true
           body: |
-            Desktop program for Windows. Download **Re-Zero-Reader-Setup-…exe** to install it (Start menu + desktop shortcut),
-            or **Re-Zero-Reader-Portable-…exe** to run it from any folder without installing.
+            Desktop program for Windows. Download **Re-Zero-Reader-Setup.exe** to install it (Start menu + desktop shortcut),
+            or **Re-Zero-Reader-Portable.exe** to run it from any folder without installing.
             Windows may warn that the app is from an unknown publisher: More info → Run anyway.
           files: desktop/dist/*.exe
