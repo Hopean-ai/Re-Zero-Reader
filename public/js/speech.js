@@ -5,8 +5,8 @@
 import { leadsWithEllipsis, LEAD_PAUSE } from "./text.js";
 
 export class Reader {
-  constructor({ voiceFor, chunksFor, onIndex, onEnd, onState }) {
-    Object.assign(this, { voiceFor, chunksFor, onIndex, onEnd, onState });
+  constructor({ voiceFor, chunksFor, onIndex, onProgress, onEnd, onState }) {
+    Object.assign(this, { voiceFor, chunksFor, onIndex, onProgress, onEnd, onState });
     this.synth = window.speechSynthesis;
     this.items = [];
     this.pos = 0;
@@ -76,7 +76,7 @@ export class Reader {
     this.speakItem(g, from);
   }
 
-  pause() { this.gen++; clearTimeout(this.timer); this.synth?.cancel(); this.setPlaying(false); }
+  pause() { this.gen++; clearTimeout(this.timer); clearInterval(this.ticker); this.synth?.cancel(); this.setPlaying(false); }
   stop() { this.pause(); }
   toggle() { this.playing ? this.pause() : this.play(); }
 
@@ -103,12 +103,14 @@ export class Reader {
     const chunks = this.chunksFor(item);
     if (!chunks.length) return next(500 / this.rate); // silent line like "――――"
     const prof = this.voiceFor(item);
-    let k = 0;
+    let k = 0, done = 0;
+    const total = chunks.reduce((n, c) => n + c.length, 0);
     const speakChunk = () => {
       if (g !== this.gen) return;
       // Same pauses as the cloud audio (280 ms between lines, 800 ms after headings), scaled by speed.
       if (k >= chunks.length) return next(((item.type === 'heading' ? 800 : 280) + (leadsWithEllipsis(this.items[p + 1]?.text) ? LEAD_PAUSE * 1000 : 0)) / this.rate);
-      const text = chunks[k++];
+      const text = chunks[k++], before = done;
+      done += text.length;
       const u = new SpeechSynthesisUtterance(text);
       // Network voices (Chrome's "Google …", Edge's "Online (Natural)") say nothing offline: the system voice reads instead.
       if (prof.voice && (prof.voice.localService !== false || navigator.onLine)) { u.voice = prof.voice; u.lang = prof.voice.lang; }
@@ -116,8 +118,17 @@ export class Reader {
       const { want, rate } = this.rateFor(prof);
       u.rate = rate;
       let t0 = performance.now();
-      u.onstart = () => { t0 = performance.now(); };
-      u.onend = () => { if (g === this.gen) this.learn(prof.voice, want, text, (performance.now() - t0) / 1000); speakChunk(); };
+      // How far into the line the voice is (0–1), so a line taller than the screen can scroll as it's read:
+      // estimated twice a second from the pace the voice is calibrated to, capped at the end of this chunk.
+      const cps = TARGET_CPS * want * this.trim;
+      u.onstart = () => {
+        t0 = performance.now();
+        clearInterval(this.ticker);
+        if (g !== this.gen || !this.onProgress) return;
+        const report = () => { if (g === this.gen) this.onProgress(p, (before + Math.min(text.length, (performance.now() - t0) / 1000 * cps)) / total); };
+        report(); this.ticker = setInterval(report, 500);
+      };
+      u.onend = () => { clearInterval(this.ticker); if (g === this.gen) this.learn(prof.voice, want, text, (performance.now() - t0) / 1000); speakChunk(); };
       u.onerror = e => {
         if (g !== this.gen || e.error === 'interrupted' || e.error === 'canceled') return;
         console.warn('speech error', e.error); speakChunk();

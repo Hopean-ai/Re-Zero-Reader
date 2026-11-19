@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-18.4';
+export const APP_VERSION = '2026-11-19.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -195,7 +195,7 @@ const onState = playing => {
   if (!playing) setTimeout(() => sync.flush(), 800); // push position when you stop
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
 };
-const deviceReader = new Reader({ voiceFor: profileFor, chunksFor, onIndex: p => onIndex(p), onEnd: () => onChapterEnd(), onState });
+const deviceReader = new Reader({ voiceFor: profileFor, chunksFor, onIndex: p => onIndex(p), onProgress: (p, f) => onLineProgress(p, f), onEnd: () => onChapterEnd(), onState });
 
 // ---------- cloud voices (Phase 5) ----------
 async function ensureCloudVoices() {
@@ -246,6 +246,7 @@ const cloud = new CloudPlayer({
   canHold: () => settings.lockResume && cloudOn(),
   rules: () => rules,
   onIndex: p => onIndex(p),
+  onProgress: (p, f) => onLineProgress(p, f),
   onEnd: () => onChapterEnd(),
   onState,
   onStale: (ch, hash) => onStale(ch, hash),
@@ -352,10 +353,25 @@ function scrollToLine(el, smooth = false) {
   scroller.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' });
 }
 const following = () => settings.follow && Date.now() - userScrolledAt > 4000;
+// A line taller than the text area starts at its top (scrollToLine), then scrolls along as it's read: the
+// reading point (how far into the line the audio is, as a share of its height) is kept about a third of the
+// way down, never past the line's start or end. It moves in steps of a fifth of the screen, so it scrolls a
+// few times per paragraph instead of every tick, and short lines (nowTall false) cost nothing.
+let nowTall = false;
+function onLineProgress(p, f) {
+  const el = elByPos[p];
+  if (!nowTall || el !== lastNow || !following() || document.visibilityState !== 'visible') return;
+  const box = scroller.getBoundingClientRect(), r = el.getBoundingClientRect(), y = scroller.scrollTop;
+  const min = y + r.top - box.top - 16, max = y + r.bottom - box.bottom + 16;
+  if (max <= min) return;
+  const top = Math.min(max, Math.max(min, y + r.top + f * r.height - box.top - box.height / 3));
+  if (Math.abs(top - y) > box.height / 5) scroller.scrollTo({ top, behavior: 'smooth' });
+}
 function onIndex(p) {
   const el = elByPos[p];
   lastNow?.classList.remove('now');
   if (el) { el.classList.add('now'); lastNow = el; }
+  nowTall = !!el && el.offsetHeight > scroller.clientHeight * 0.8;
   if (el && following() && document.visibilityState === 'visible') scrollToLine(el, true);
   const total = items.length - 1;
   $('#bar').style.width = `${total > 0 ? (p / total) * 100 : 0}%`;

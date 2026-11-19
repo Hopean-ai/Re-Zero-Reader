@@ -291,10 +291,17 @@ export class CloudPlayer {
   tick() {
     if (!this.playing || !this.cur || this.seeking || this.audio.loop) return; // loop = silence while preparing
     const t = Math.max(0, this.audio.currentTime - (this.lead ?? 0)) + (this.offset ?? 0), lines = this.cur.info.lines;
-    let cur = lines[0];
-    for (const l of lines) { if (l.start <= t + 0.05) cur = l; else break; }
+    let k = 0;
+    while (k + 1 < lines.length && lines[k + 1].start <= t + 0.05) k++;
+    const cur = lines[k];
     const p = this.items.findIndex(s => s.i === cur.i);
     if (p >= 0 && p !== this.pos) { this.pos = p; this.onIndex?.(p, this.items[p]); }
+    // How far into the line the audio is (0–1), so a line taller than the screen can scroll as it's read.
+    if (p >= 0 && this.onProgress) {
+      const end = lines[k + 1]?.start ?? (this.audio.duration - (this.lead ?? 0) + (this.offset ?? 0));
+      const len = end - cur.start;
+      if (len > 0) this.onProgress(p, Math.min(1, Math.max(0, (t - cur.start) / len)));
+    }
   }
   onPartEnded() {
     if (!this.playing || !this.cur) return;
