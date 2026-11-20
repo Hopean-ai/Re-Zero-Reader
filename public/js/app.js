@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-20.2';
+export const APP_VERSION = '2026-11-20.3';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -367,8 +367,12 @@ function onLineProgress(p, f) {
   const min = y + r.top - box.top - 16, max = y + r.bottom - box.bottom + 16;
   if (max <= min) return;
   const top = Math.min(max, Math.max(min, y + r.top + f * r.height - box.top - box.height / 3));
-  if (Math.abs(top - y) > box.height / 5) scroller.scrollTo({ top, behavior: 'smooth' });
+  // The last step to the line's end is always taken, however small, so its last words are never left just below.
+  if (Math.abs(top - y) > box.height / 5 || (top === max && top - y > 2)) scroller.scrollTo({ top, behavior: 'smooth' });
 }
+// The text area is measured on each update, so rotating the phone (or the address bar resizing it) is
+// handled as is; only whether the current line is taller than the area needs working out again.
+addEventListener('resize', () => { nowTall = !!lastNow && lastNow.offsetHeight > scroller.clientHeight * 0.8; }, { passive: true });
 function onIndex(p) {
   const el = elByPos[p];
   lastNow?.classList.remove('now');
