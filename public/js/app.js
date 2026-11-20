@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-20.3';
+export const APP_VERSION = '2026-11-20.4';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -359,25 +359,40 @@ const following = () => settings.follow && Date.now() - userScrolledAt > 4000;
 // reading point (how far into the line the audio is, as a share of its height) is kept about a third of the
 // way down, never past the line's start or end. It moves in steps of a fifth of the screen, so it scrolls a
 // few times per paragraph instead of every tick, and short lines (nowTall false) cost nothing.
-let nowTall = false;
-function onLineProgress(p, f) {
+let nowTall = false, lastFrac = 0;          // lastFrac: how far into lastNow the reading is (0–1)
+function onLineProgress(p, f, snap = false) {
   const el = elByPos[p];
+  if (el === lastNow) lastFrac = f;
   if (!nowTall || el !== lastNow || !following() || document.visibilityState !== 'visible') return;
   const box = scroller.getBoundingClientRect(), r = el.getBoundingClientRect(), y = scroller.scrollTop;
   const min = y + r.top - box.top - 16, max = y + r.bottom - box.bottom + 16;
   if (max <= min) return;
   const top = Math.min(max, Math.max(min, y + r.top + f * r.height - box.top - box.height / 3));
+  if (snap) return scroller.scrollTo({ top, behavior: 'auto' });
   // The last step to the line's end is always taken, however small, so its last words are never left just below.
   if (Math.abs(top - y) > box.height / 5 || (top === max && top - y > 2)) scroller.scrollTo({ top, behavior: 'smooth' });
 }
-// The text area is measured on each update, so rotating the phone (or the address bar resizing it) is
-// handled as is; only whether the current line is taller than the area needs working out again.
-addEventListener('resize', () => { nowTall = !!lastNow && lastNow.offsetHeight > scroller.clientHeight * 0.8; }, { passive: true });
+// Rotating the phone reflows the text, so the current line jumps to wherever it lands: once the layout has
+// settled, it's brought back into place (a tall line at the point being read). Only a change of width counts:
+// iOS also resizes the height as its address bar shows and hides, which shouldn't move the text.
+let lastW = innerWidth, rotateTimer = null;
+addEventListener('resize', () => {
+  nowTall = !!lastNow && lastNow.offsetHeight > scroller.clientHeight * 0.8;
+  if (innerWidth === lastW) return;
+  lastW = innerWidth;
+  clearTimeout(rotateTimer);
+  rotateTimer = setTimeout(() => {
+    if (!lastNow || !following() || document.visibilityState !== 'visible') return;
+    nowTall = lastNow.offsetHeight > scroller.clientHeight * 0.8;
+    scrollToLine(lastNow);
+    if (nowTall && lastFrac > 0) onLineProgress(elByPos.indexOf(lastNow), lastFrac, true);
+  }, 250);
+}, { passive: true });
 function onIndex(p) {
   const el = elByPos[p];
   lastNow?.classList.remove('now');
   if (el) { el.classList.add('now'); lastNow = el; }
-  nowTall = !!el && el.offsetHeight > scroller.clientHeight * 0.8;
+  nowTall = !!el && el.offsetHeight > scroller.clientHeight * 0.8; lastFrac = 0;
   if (el && following() && document.visibilityState === 'visible') scrollToLine(el, true);
   const total = items.length - 1;
   $('#bar').style.width = `${total > 0 ? (p / total) * 100 : 0}%`;
