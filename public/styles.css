@@ -65,6 +65,8 @@ body.playing .play .i-play { display: none; }
 body.playing .play .i-pause { display: block; stroke-width: 3; }
 .status { display: flex; justify-content: center; align-items: center; gap: .75rem; padding: 0 1rem .55rem; font-size: 12px; color: var(--muted); }
 .pill { font-size: 12px; font-weight: 600; padding: .25rem .6rem; border-radius: 99px; border: 1px solid var(--line); color: var(--text); min-width: 3.5rem; }
+.pill.stop-end { color: var(--muted); }
+.pill.stop-end[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: var(--bg); }
 
 /* Sheets */
 dialog.sheet { border: 0; padding: 0; margin: auto auto 0; width: 100%; max-width: 40rem; max-height: 88dvh; border-radius: 16px 16px 0 0;

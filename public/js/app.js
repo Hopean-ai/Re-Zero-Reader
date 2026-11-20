@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-19.1';
+export const APP_VERSION = '2026-11-20.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -420,7 +420,18 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   setTimeout(() => sync.flush(), 1500); // chapter changes sync promptly
 }
 
+// "Stop at end" (player bar): one-shot, like a sleep timer. When the chapter finishes, playback stops but the
+// reader still moves on to the next chapter (opened at its start, position saved) without playing it.
+let stopAtEnd = false;
+function setStopAtEnd(on) { stopAtEnd = on; $('#btnStopEnd').setAttribute('aria-pressed', String(on)); }
+
 function onChapterEnd() {
+  if (stopAtEnd) {
+    setStopAtEnd(false);
+    if (nextIdOf(chapter)) openChapter(nextIdOf(chapter), -1, { autoplay: false });
+    toast('End of chapter. Stopped as asked.', { ms: 3000 });
+    return;
+  }
   if (settings.autoAdvance && nextIdOf(chapter)) openChapter(nextIdOf(chapter), -1, { autoplay: true });
   else toast('End of chapter');
 }
@@ -1130,6 +1141,7 @@ $('#btnBack').onclick = () => reader.step(-1);
 $('#btnFwd').onclick = () => reader.step(1);
 $('#btnPrevCh').onclick = () => prevIdOf(chapter) && openChapter(prevIdOf(chapter));
 $('#btnNextCh').onclick = () => nextIdOf(chapter) && openChapter(nextIdOf(chapter));
+$('#btnStopEnd').onclick = () => { setStopAtEnd(!stopAtEnd); toast(stopAtEnd ? 'Will stop at the end of this chapter' : 'Will keep playing'); };
 $('#btnRate').onclick = () => {
   const i = RATES.findIndex(r => r >= settings.rate - 0.001);
   settings.rate = RATES[(i + 1) % RATES.length]; saveSettings(); applySettings(); sync.touch('prefs');
