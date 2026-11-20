@@ -257,7 +257,11 @@ export class CloudPlayer {
     const line = seekI == null ? null : info.lines.find(l => l.i === seekI);
     const byte = line?.byte ?? 0;
     const leadIn = this._rate >= NO_LEAD_RATE ? 0 : LEAD;
-    const key = `${job.id}/${k}@${line ? line.i : "start"}+${leadIn}`;
+    // Reading only up to line stopAfter: the clip ends where the next line begins (after the pause that follows
+    // it), so the audio itself stops there and 'ended' fires on time even with the screen locked.
+    const si = this.stopAfter != null ? info.lines.findIndex(l => l.i === this.items[this.stopAfter]?.i) : -1;
+    const cut = si >= 0 ? info.lines[si + 1] : null;
+    const key = `${job.id}/${k}@${line ? line.i : "start"}+${leadIn}${cut ? `-${cut.i}` : ''}`;
     this.switching = true; this.internalAt = Date.now();
     try {
       if (a.dataset.key !== key || a.ended || !a.src) {
@@ -265,7 +269,7 @@ export class CloudPlayer {
         // Mixed parts are PCM: a WAV header plus the samples from the line onward.
         let blob, lead = 0;
         if (url.pcm) {
-          const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from), pad = new Uint8Array(Math.round(leadIn * url.rate) * 2);
+          const from = Math.round((line?.start ?? 0) * url.rate) * 2, rest = url.pcm.slice(from, cut ? Math.round(cut.start * url.rate) * 2 : undefined), pad = new Uint8Array(Math.round(leadIn * url.rate) * 2);
           lead = pad.length / 2 / url.rate;
           blob = new Blob([wavHeader(pad.length + rest.size, url.rate), pad, rest], { type: 'audio/wav' });
         } else {
@@ -273,7 +277,7 @@ export class CloudPlayer {
           const raw = new Uint8Array(await url.slice(byte, byte + 4).arrayBuffer()), fmt = parseHeader(raw, 0);
           const pad = leadIn ? silence(fmt && { ...fmt, raw }, leadIn) : { bytes: new Uint8Array(0), duration: 0 };
           lead = pad.duration;
-          blob = new Blob([pad.bytes, byte ? url.slice(byte, url.size) : url], { type: 'audio/mpeg' });
+          blob = new Blob([pad.bytes, byte || cut ? url.slice(byte, cut ? cut.byte : url.size) : url], { type: 'audio/mpeg' });
         }
         if (g !== this.gen) return;
         const src = URL.createObjectURL(blob);
@@ -295,8 +299,8 @@ export class CloudPlayer {
     while (k + 1 < lines.length && lines[k + 1].start <= t + 0.05) k++;
     const cur = lines[k];
     const p = this.items.findIndex(s => s.i === cur.i);
-    // Read up to line stopAfter: stop in the pause after it (or as soon as a later line shows), and stay on it.
-    if (this.stopAfter != null && (p > this.stopAfter || (p === this.stopAfter && lines[k + 1] && t >= lines[k + 1].start - 0.4))) return this.stopAt(this.stopAfter);
+    // Read up to line stopAfter (its clip is cut to end there, see startPart): if a later line shows anyway, stop.
+    if (this.stopAfter != null && p > this.stopAfter) return this.stopAt(this.stopAfter);
     if (p >= 0 && p !== this.pos) { this.pos = p; this.onIndex?.(p, this.items[p]); }
     // How far into the line the audio is (0–1), so a line taller than the screen can scroll as it's read.
     if (p >= 0 && this.onProgress) {
