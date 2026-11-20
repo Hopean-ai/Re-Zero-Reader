@@ -295,6 +295,8 @@ export class CloudPlayer {
     while (k + 1 < lines.length && lines[k + 1].start <= t + 0.05) k++;
     const cur = lines[k];
     const p = this.items.findIndex(s => s.i === cur.i);
+    // Read up to line stopAfter: stop in the pause after it (or as soon as a later line shows), and stay on it.
+    if (this.stopAfter != null && (p > this.stopAfter || (p === this.stopAfter && lines[k + 1] && t >= lines[k + 1].start - 0.4))) return this.stopAt(this.stopAfter);
     if (p >= 0 && p !== this.pos) { this.pos = p; this.onIndex?.(p, this.items[p]); }
     // How far into the line the audio is (0–1), so a line taller than the screen can scroll as it's read.
     if (p >= 0 && this.onProgress) {
@@ -305,12 +307,14 @@ export class CloudPlayer {
   }
   onPartEnded() {
     if (!this.playing || !this.cur) return;
+    if (this.stopAfter != null && this.pos >= this.stopAfter) return this.stopAt(this.stopAfter);
     const { job, k } = this.cur;
     if (k + 1 < job.parts) { const g = this.gen; this.startPart(g, job, k + 1, null).catch(e => this.fail(g, e)); }
     else { this.setPlaying(false); this.cur = null; this.onEnd?.(); }
   }
   pause() { if (this.playing && this.cur) this.resumeAt = { pos: this.pos, cur: this.cur, t: this.audio.currentTime }; this.gen++; this.quiet(); this.setPlaying(false); this.stopSample(); this.busy(false); this.hold(); }
   stop() { this.pause(); this.cur = null; this.resumeAt = null; }
+  stopAt(p) { this.stopAfter = null; this.pause(); this.resumeAt = null; this.pos = p; this.onIndex?.(p, this.items[p]); } // Play then starts at line p again
   // Keep the app awake while paused in the background (see HOLD_MS). Runs inside the lock-screen Pause
   // handler, which is what lets the element start playing silence there.
   hold() {

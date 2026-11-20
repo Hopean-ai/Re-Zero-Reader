@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-20.1';
+export const APP_VERSION = '2026-11-20.2';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -275,13 +275,15 @@ const reader = {
   set items(v) { deviceReader.items = v; cloud.items = v; },
   set rate(v) { deviceReader.rate = v; cloud.rate = v; },
   load(it, pos) { deviceReader.load(it, pos); cloud.load(it, pos, chapter); },
-  play(p) {
+  // stopAfter: stop once that line has been read and stay on it (Stop at end reads the next chapter's title only).
+  play(p, { stopAfter = null } = {}) {
+    deviceReader.stopAfter = cloud.stopAfter = stopAfter;
     // A chapter still being machine-translated starts playing once it's ready (instead of ending at once).
     if (isPending(chapter)) { if (mtlWaiting) mtlWaiting.autoplay = true; toast('This chapter is still being translated. It will start when it’s ready.', { ms: 3500 }); return; }
     (cloudOn() ? deviceReader : cloud).stop(); active().play(p);
   },
-  pause() { deviceReader.pause(); cloud.pause(); },
-  stop() { deviceReader.stop(); cloud.stop(); },
+  pause() { deviceReader.stopAfter = cloud.stopAfter = null; deviceReader.pause(); cloud.pause(); },
+  stop() { deviceReader.stopAfter = cloud.stopAfter = null; deviceReader.stop(); cloud.stop(); },
   toggle() { this.playing ? this.pause() : this.play(); },
   seek(p) { active().seek(p); },
   step(d) { active().step(d); },
@@ -386,7 +388,7 @@ function onIndex(p) {
 }
 
 let navSeq = 0;                              // the latest openChapter wins when loads overlap
-async function openChapter(id, segI = -1, { autoplay = false } = {}) {
+async function openChapter(id, segI = -1, { autoplay = false, titleOnly = false } = {}) {
   const wasPlaying = reader.playing;
   const nav = ++navSeq;
   reader.stop();
@@ -414,21 +416,23 @@ async function openChapter(id, segI = -1, { autoplay = false } = {}) {
   onIndex(pos);
   if (pos === 0) scroller.scrollTop = 0;
   else if (elByPos[pos]) scrollToLine(elByPos[pos]);
-  if (autoplay || wasPlaying) reader.play(items[pos]?.silent ? pos + 1 : pos);
+  if (titleOnly) { if (!items[pos]?.silent) reader.play(pos, { stopAfter: pos }); }
+  else if (autoplay || wasPlaying) reader.play(items[pos]?.silent ? pos + 1 : pos);
   markTocCurrent();
   if (/^mtl--/.test(nextIdOf(chapter) ?? '')) prefetchNext(); // translating takes a while: start it now, not at 70%
   setTimeout(() => sync.flush(), 1500); // chapter changes sync promptly
 }
 
 // "Stop at end" (player bar): one-shot, like a sleep timer. When the chapter finishes, playback stops but the
-// reader still moves on to the next chapter (opened at its start, position saved) without playing it.
+// reader still moves on to the next chapter (opened at its start, position saved) and reads only its title
+// (when titles are read aloud), staying on the title line.
 let stopAtEnd = false;
 function setStopAtEnd(on) { stopAtEnd = on; $('#btnStopEnd').setAttribute('aria-pressed', String(on)); }
 
 function onChapterEnd() {
   if (stopAtEnd) {
     setStopAtEnd(false);
-    if (nextIdOf(chapter)) openChapter(nextIdOf(chapter), -1, { autoplay: false });
+    if (nextIdOf(chapter)) openChapter(nextIdOf(chapter), -1, { titleOnly: true });
     toast('End of chapter. Stopped as asked.', { ms: 3000 });
     return;
   }

@@ -91,6 +91,9 @@ export class Reader {
   speakItem(g, p) {
     if (g !== this.gen) return;
     if (p >= this.items.length) { this.setPlaying(false); this.onEnd?.(); return; }
+    if (this.stopAfter != null && p > this.stopAfter) { // read up to that line: stop and stay on it
+      const s = this.stopAfter; this.stopAfter = null; this.pause(); this.pos = s; this.onIndex?.(s, this.items[s]); return;
+    }
     this.pos = p;
     const item = this.items[p];
     this.onIndex?.(p, item);
