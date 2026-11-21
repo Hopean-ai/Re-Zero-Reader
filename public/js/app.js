@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-20.5';
+export const APP_VERSION = '2026-11-21.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -1129,6 +1129,10 @@ function applySettings() {
   deviceReader.trim = settings.deviceSpeedTrim ?? 1;
   deviceReader.onCalib = cal => { settings.deviceCal2 = cal; saveSettings(); };
   $('#btnRate').textContent = settings.rate.toFixed(settings.rate % 0.1 ? 2 : 1) + '×';
+
+  // "Stop at end" only matters when chapters run on into the next one: hidden (and turned off) when they don't.
+  $('#btnStopEnd').hidden = !settings.autoAdvance;
+  if (!settings.autoAdvance && stopAtEnd) setStopAtEnd(false);
 }
 
 // ---------- wake lock ----------
