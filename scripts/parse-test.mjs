@@ -143,6 +143,12 @@ test('unlabeled speech with mixed or lost quote marks', () => {
   narration('"Go." Kiri stood up. "Now.”');
   narration('“Over here,” said Kiri.');
   narration('"Over here," said Kiri, "and there.”');
+  // Speech and narration in one paragraph that opens and closes with a quote (Eminent's IF side stories).
+  narration('“Over here,” said Kiri. “And there.”');
+  narration('“Over here.” Kiri turned around. “And there.”');
+  narration('"Over here," said Kiri. "And there."');
+  said('“What do you mean servant”? Don’t go.”', null, 'What do you mean servant”? Don’t go.');
+  said('“Is that “so”? Let us go.”', null, 'Is that “so”? Let us go.');
   narration('Kiri said, "Over here.”');
   narration('“Eek!?” “Whoa!?” Cries rang out as the two fell.');
   narration('“Poison”――this does not mean a lethal substance was given.');   // a term, then narration after the dash

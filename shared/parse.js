@@ -193,6 +193,10 @@ function closedBeforeWords(body) {
   return false;
 }
 
+// Inside a double-quoted paragraph (outer marks off): the quote closes before words, and a quote opens again later.
+const REOPENS = /”[^“”]*\p{L}[^“”]*“|"[.,!?…~―—-]*\s[^"]*\p{L}[^"]*\s"(?=\S)/u;
+const mixedWithNarration = body => closedBeforeWords(body) && REOPENS.test(body);
+
 export function classifyBlock(text) {
   if (isSeparator(text)) return { type: 'break', text: '' };
   // Bare section numbers ("1", "2" …) used as scene breaks on some translator sites.
@@ -214,8 +218,11 @@ export function classifyBlock(text) {
   // Unlabeled speech that is the whole paragraph: [—!]  /  “...”  /  「...」  /  «...» (Puck's beast voice, Arc 3
   // ch. 49–50). Elsewhere «» mark terms («Witch’s Curse»), so a « paragraph is speech only when its first « closes
   // at the end: "«Pain» and «Death» and «Fear»" stays narration.
+  // Speech and narration mixed in one paragraph (“…,” he said. “…”: the quote closes before words and opens again
+  // after them) is narration. A lost mark inside speech ("“What do you mean servant”? Don’t …”) doesn't reopen.
   const first = t[0];
-  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2 && (!'«<'.includes(first) || spanEnd(t, 0) === t.length - 1)) {
+  if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2 && (!'«<'.includes(first) || spanEnd(t, 0) === t.length - 1)
+    && !('“"'.includes(first) && mixedWithNarration(t.slice(1, -1)))) {
     return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
   }
   // <...> in Arc 4's PDFs: telepathy, the tomb's voice, words remembered or written. A run of them ("<…> <…>") is
