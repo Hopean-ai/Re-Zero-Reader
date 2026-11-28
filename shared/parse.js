@@ -135,6 +135,8 @@ const NEXT_LABEL = new RegExp(String.raw`(?<=[\]」』”"―—>])\s*(?:\/\s*)?
 // Another speaker's whole bracketed line in the middle of one, after any word: "Petra: [AAAA Aldebaran: [――Play
 // ball.] AAAA]". The text after it is the first speaker's again. Brackets only, and the inner line must close.
 const NESTED_LABEL = new RegExp(String.raw`(?<=[^\s,，、:：&])\s+(?=(${GROUP})\s*[:：]\s*\[)`, 'gu');
+// The next of several "[Name: …]" lines run together, after the one before has closed.
+const INNER_LABEL_RUN = new RegExp(String.raw`\]\s*(?=\[\*?(?:${GROUP})\*?\s*[:：])`, 'u');
 // A paragraph of narration ending with a whole labeled line: "…by towering, grand walls. Subaru: […]".
 const LABEL_AFTER_NARRATION = new RegExp(String.raw`(?<=[.!?…)])\s+(?=(${NAME})\s*[:：]\s*([\[「“]))`, 'gu');
 
@@ -223,6 +225,12 @@ export function classifyBlock(text) {
   const first = t[0];
   if (CLOSERS[first] && t.endsWith(CLOSERS[first]) && t.length > 2 && (!'«<'.includes(first) || spanEnd(t, 0) === t.length - 1)
     && !('“"'.includes(first) && mixedWithNarration(t.slice(1, -1)))) {
+    // The label inside the marks (Greed IF): "[Subaru: Ah, Aaah]", "[Subaru :…Even if…]", "[*Dark-haired Woman*: …]",
+    // and Echidna's voice in Subaru's head, "“Echidna: …”".
+    const inner = '[“"'.includes(first) && t.slice(1, -1).trim().replace(/^\*+([^*:：]+?)\*+(?=\s*[:：])/, '$1').match(BARE_LABEL);
+    if (inner && inner[2] && !NOT_A_NAME.test(inner[1]) && !NOT_A_SPEAKER.test(inner[1])) {
+      return { type: 'dialogue', speaker: inner[1], text: inner[2].trim() };
+    }
     return { type: 'dialogue', speaker: null, text: t.slice(1, -1).trim() };
   }
   // <...> in Arc 4's PDFs: telepathy, the tomb's voice, words remembered or written. A run of them ("<…> <…>") is
@@ -303,6 +311,13 @@ function splitRunTogether(s) {
     return [s];
   }
   if (s.type !== 'dialogue') return [s];
+  // Several "[Name: …]" lines in one paragraph (classifyBlock took the first label and the outer brackets):
+  // "No way……] [???: Without even…] [???: D-Does he…".
+  const run = s.speaker ? s.text.split(INNER_LABEL_RUN) : [];
+  if (run.length > 1) {
+    const rest = run.slice(1).map(p => classifyBlock(`${p.trim()}]`));
+    if (rest.every(r => r.type === 'dialogue' && r.speaker)) return [{ ...s, text: run[0].trim() }, ...rest].flatMap(splitRunTogether);
+  }
   // A run of <…> lines (classifyBlock took off the outer marks): "What the hell…!> <You think…> <Good…".
   const angles = /^[^<>]+(?:>\s*<[^<>]+)+$/.test(s.text) ? s.text.split(/>\s*</).map(p => p.trim()) : null;
   if (angles) return angles.map(text => ({ ...s, text }));
@@ -376,6 +391,7 @@ export function blocksToSegments(blocks, { title } = {}) {
   return relabel(segs).map((s, i) => ({ i, ...s }));
 }
 
+const LOST_COLON = new RegExp(String.raw`^(${NAME})\s+((?:[^\p{L}\s]|I(?![\p{L}'’]))[\s\S]*)$`, 'u');
 // Fixes that need the whole chapter: "Name: text" with the opening bracket or quote lost, from someone who speaks
 // with a label elsewhere in the chapter; and a label on a line of its own ("Ley:") with the speech on the next line.
 function relabel(segs) {
@@ -389,6 +405,10 @@ function relabel(segs) {
     if (s.type === 'dialogue' && !s.speaker && alone && !alone[2] && !NOT_A_NAME.test(alone[1]) && !NOT_A_SPEAKER.test(alone[1])) {
       out.pop(); out.push({ ...s, speaker: alone[1] }); continue;
     }
+    // A label whose colon was lost, from someone labeled elsewhere in the chapter: "[Emilia ――Ah]", "[Subaru …..]",
+    // "[Emilia I… I… n-now…]" (Greed IF). Only before a mark or a lone "I", so "Subaru is…" isn't taken for one.
+    const lost = s.type === 'dialogue' && !s.speaker && s.text.match(LOST_COLON);
+    if (lost && known.has(lost[1])) { out.push({ ...s, speaker: lost[1], text: lost[2] }); continue; }
     // A line broken in two (the PDFs: "Otto: “…made it go" / "reasonably well.”"): the lowercase rest is still theirs.
     if (s.type === 'dialogue' && !s.speaker && prev?.type === 'dialogue' && prev.speaker && /^\p{Ll}/u.test(s.text)) {
       out.push({ ...s, speaker: prev.speaker }); continue;

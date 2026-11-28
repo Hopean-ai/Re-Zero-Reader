@@ -312,3 +312,21 @@ test('Chosozo: archive list, standing in for machine-translated entries, page to
     { type: 'dialogue', speaker: 'Toska & Hauroi', text: 'Yes!' },
   ]);
 });
+
+test('label inside the brackets or quotes (Greed IF, Setsubun IF, translationchicken Arc 6)', () => {
+  said('[Subaru: Ah, Aaah]', 'Subaru', 'Ah, Aaah');
+  said('[Subaru :…Even if that’s true!]', 'Subaru', '…Even if that’s true!');
+  said('[*Dark-haired Woman*: I should have been back on time.]', 'Dark-haired Woman', 'I should have been back on time.');
+  said('“Echidna: But that wasn’t my intention?”', 'Echidna', 'But that wasn’t my intention?');
+  said('[Note: this is not a speaker]', null, 'Note: this is not a speaker');
+  said('[Wait!]', null, 'Wait!');
+  const run = parse(['[???: No way……] [???: Without even a glance……] [Tia: Yes]']).map(({ i, ...s }) => s);
+  assert.deepEqual(run, [
+    { type: 'dialogue', speaker: '???', text: 'No way……' },
+    { type: 'dialogue', speaker: '???', text: 'Without even a glance……' },
+    { type: 'dialogue', speaker: 'Tia', text: 'Yes' },
+  ]);
+  // The colon lost, from a speaker labeled elsewhere in the chapter.
+  const lost = parse(['[Emilia: Hi.]', '[Emilia ――Ah]', '[Emilia I… I… n-now…]', '[Emilia is here!]', '[Roswaal ――!]']).map(s => [s.speaker, s.text]);
+  assert.deepEqual(lost, [['Emilia', 'Hi.'], ['Emilia', '――Ah'], ['Emilia', 'I… I… n-now…'], [null, 'Emilia is here!'], [null, 'Roswaal ――!']]);
+});
