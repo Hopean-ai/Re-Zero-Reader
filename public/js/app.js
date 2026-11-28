@@ -12,7 +12,7 @@ const API = (window.API_BASE || '') + '/api';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const UNKNOWN = /^(\?+|voice|someone|unknown)$/i;
-export const APP_VERSION = '2026-11-25.1';
+export const APP_VERSION = '2026-11-28.1';
 const PREF_KEYS = ['rate', 'autoAdvance', 'announceTitle', 'follow', 'sidePlace']; // synced; voices/theme/text size stay per-device
 const RATES = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
 
@@ -648,7 +648,9 @@ function dlTargets(how) {
   const list = sideSection() ? readingOrder() : toc.chapters;
   const at = Math.max(0, list.findIndex(c => c.id === chapter?.id));
   const rest = list.slice(at);
-  if (how === 'arc') return rest.filter(c => c.arc === list[at].arc && !!c.side === !!list[at].side).map(c => c.id);
+  // "Rest of these side stories": in their own section that's every side story after this one; after their arcs,
+  // the ones placed after this arc.
+  if (how === 'arc') return rest.filter(c => list[at].side ? c.side && (sideSection() || c.arc === list[at].arc) : !c.side && c.arc === list[at].arc).map(c => c.id);
   return rest.slice(0, +how).map(c => c.id);
 }
 async function renderDl() {
@@ -668,6 +670,11 @@ async function renderDl() {
     </div>
     <p class="note">${sum.count ? `${sum.count} chapter${sum.count === 1 ? '' : 's'} downloaded (${fmtMB(sum.bytes)}${sum.audio ? `, ${sum.audio} with cloud voice audio` : ''}). <button class="small" id="dlClear">Remove downloads</button>` : `For reading and listening offline${audio ? ', with the cloud voice audio' : ' with device voices'}. Chapters not translated yet are skipped.`}</p>${window.rzrDesktop ? `<p class="note">Saved as files in ${esc(window.rzrDesktop.folder)}. <button class="small" id="dlFolder">Open folder</button></p>` : ''}`;
 }
+// A chapter's download finished: its "✓ offline" badge appears in the list right away (rest of the list untouched).
+function markTocOffline(id) {
+  const a = [...document.querySelectorAll('#tocList a[data-id]')].find(x => x.dataset.id === id);
+  if (a && !a.querySelector('.dl')) a.insertAdjacentHTML('beforeend', '<small class="dl" title="Downloaded: works offline">✓ offline</small>');
+}
 async function startDownload() {
   const how = $('#dlHow').value; settings.dlHow = how; saveSettings();
   const ids = dlTargets(how), withAudio = cloudOn();
@@ -680,7 +687,7 @@ async function startDownload() {
     r = await offline.download(ids, {
       api: API, withAudio, cloud, cancelled: () => stop,
       headers: () => (sync.code ? { 'x-sync-code': sync.code } : {}),
-      onProgress: st => { dlRun.state = st; renderDl(); },
+      onProgress: st => { dlRun.state = st; if (st.stage === 'saved') markTocOffline(st.id); else renderDl(); },
     });
   } catch (e) { r = { error: e.message }; }
   dlRun = null;

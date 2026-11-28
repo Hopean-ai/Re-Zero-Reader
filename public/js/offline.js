@@ -63,6 +63,7 @@ export async function download(ids, { api, headers, withAudio, cloud, onProgress
     }
     save();
     res.done++;
+    onProgress?.({ n, total: ids.length, id, stage: 'saved' });
   }
   save();
   return res;
