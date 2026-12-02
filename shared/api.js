@@ -396,6 +396,15 @@ export async function handleApi(request, env = {}, { waitUntil } = {}) {
 
     if (path.startsWith('/api/speakers/')) return await handleSpeakers(request, env, url);
 
+    // Desktop program updates (desktop/main.js, electron-updater): latest.yml + installer, put in R2 desktop/ by .github/workflows/desktop.yml.
+    const dm = path.match(/^\/api\/desktop\/([\w.-]+)$/);
+    if (dm && (request.method === 'GET' || request.method === 'HEAD')) {
+      const obj = await env.AUDIO?.get('desktop/' + dm[1]);
+      if (!obj) return json({ error: 'Not found' }, 404);
+      const type = dm[1].endsWith('.yml') ? 'text/yaml; charset=utf-8' : 'application/octet-stream';
+      return new Response(request.method === 'HEAD' ? null : obj.body, { headers: { 'content-type': type, 'content-length': String(obj.size), 'cache-control': 'no-store' } });
+    }
+
     if (path.startsWith('/api/mtl/')) {
       return await handleMtl(request, env, url, {
         getToc: () => getToc(env),

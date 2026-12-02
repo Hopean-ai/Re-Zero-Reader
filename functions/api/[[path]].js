@@ -7,7 +7,7 @@ export async function onRequest(context) {
   const cache = caches.default;
   const url = new URL(request.url);
   // Machine-translated chapters and speaker casting data are owner-only, so /api/chapter/mtl--… never comes from (or goes into) the shared cache.
-  const cacheable = request.method === 'GET' && !/^\/api\/(state|sync|audio|mtl|speakers|chapter\/mtl--)/.test(url.pathname) && !url.searchParams.has('refresh');
+  const cacheable = request.method === 'GET' && !/^\/api\/(state|sync|audio|mtl|speakers|desktop|chapter\/mtl--)/.test(url.pathname) && !url.searchParams.has('refresh');
   const hit = cacheable && await cache.match(request);
   if (hit) return hit;
   const res = await handleApi(request, env, { waitUntil: p => context.waitUntil(p) });

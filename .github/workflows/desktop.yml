@@ -38,3 +38,15 @@ jobs:
             or **Re-Zero-Reader-Portable.exe** to run it from any folder without installing.
             Windows may warn that the app is from an unknown publisher: More info → Run anyway.
           files: desktop/dist/*.exe
+      # The installed program updates itself from the site (/api/desktop/…, served from R2 desktop/), since the
+      # repository is private. The installer goes up first, latest.yml (which points to it) last.
+      - name: Publish the update
+        shell: bash
+        working-directory: desktop
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          for f in Re-Zero-Reader-Setup.exe latest.yml; do
+            npx --yes wrangler@4 r2 object put "rezero-audio/desktop/$f" --file "dist/$f" --remote
+          done

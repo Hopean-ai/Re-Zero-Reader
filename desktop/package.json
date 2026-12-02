@@ -1,7 +1,7 @@
 {
   "name": "rezero-reader-desktop",
   "productName": "Re-Zero Reader",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Re:Zero Reader as a desktop program, with chapter downloads saved in a folder",
   "main": "main.js",
   "private": true,
@@ -45,6 +45,13 @@
     },
     "portable": {
       "artifactName": "Re-Zero-Reader-Portable.exe"
+    },
+    "publish": {
+      "provider": "generic",
+      "url": "https://rezero-reader-aew.pages.dev/api/desktop"
     }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }

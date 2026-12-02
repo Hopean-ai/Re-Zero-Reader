@@ -28,6 +28,8 @@ D1 (`sync` table: synced settings), R2 (generated audio; downloaded chapter page
   CLI `node scripts/mtl.mjs` (status / translate / relabel / reassemble / sources / eval / eval-set against WCT through
   the server's keys). syosetu blocks the server: `sources` hands it the Japanese from here;
   offline tests `node scripts/mtl-test.mjs`. Eval output and `.r2/` hold chapter text: never commit them.
+- **Desktop program** (`desktop/`, Windows, README "Desktop program"): any change to `desktop/` must bump the version in
+  `desktop/package.json`, or installed copies won't update themselves (electron-updater reads `/api/desktop/latest.yml`).
 - Voices: WaveNet by default (cheapest); avoid `en-US-Wavenet-B` (no Neural2 twin). Chirp 3: HD voices have no pitch.
 - **Parser changes** (README "Changing the parser"): `node scripts/parse-test.mjs`, then `node scripts/parse-check.mjs`
   (offline re-parse of every chapter, before vs after, counts only) and after deploying `node scripts/parse-check.mjs clear`

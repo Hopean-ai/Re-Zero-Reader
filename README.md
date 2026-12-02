@@ -511,4 +511,7 @@ uses a `Re-Zero Reader downloads` folder next to itself), together with a copy o
 every launch), and served from there with no connection. The page sees `window.rzrDesktop` (preload.js): no service
 worker, audio not duplicated in the browser cache, "Open folder" in the Chapters sheet. Built by
 `.github/workflows/desktop.yml` (Windows runner) onto the `desktop-latest` release; only needs rebuilding when
-`desktop/` changes. Local run: `cd desktop && npm install && npm start` (`REZERO_SITE=http://localhost:8787` for the dev server).
+`desktop/` changes. The installed program updates itself: on each launch it reads `/api/desktop/latest.yml` (served from
+R2 `desktop/`, uploaded by the same workflow), downloads a newer version in the background and installs it on close or on
+Restart now (Help → Check for updates checks by hand). Bump `desktop/package.json`'s version with every change, or it
+won't see one. The portable .exe doesn't update itself. Local run: `cd desktop && npm install && npm start` (`REZERO_SITE=http://localhost:8787` for the dev server).

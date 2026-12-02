@@ -2,7 +2,7 @@
 // goes through here: online it comes from the site as usual; chapters and audio you download (Chapters → Download)
 // are also saved as files in the downloads folder, and with no connection they're read back from there, together
 // with a copy of the app itself (saved on every launch), so the program works offline too.
-const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, protocol, net, ipcMain, shell, Menu, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -73,6 +73,38 @@ async function handle(req) {
   return typeof r === 'string' ? fromFile(file) : r;
 }
 
+// Updates (installed version only; the portable .exe can't replace itself): on each launch the program asks the site
+// (/api/desktop/latest.yml, uploaded by .github/workflows/desktop.yml) for a newer version, downloads it in the
+// background and installs it when the program closes, or right away if you choose Restart now.
+const canUpdate = app.isPackaged && !process.env.PORTABLE_EXECUTABLE_DIR;
+let updater = null, asked = false;
+function setupUpdates() {
+  if (!canUpdate) return;
+  ({ autoUpdater: updater } = require('electron-updater'));
+  updater.autoInstallOnAppQuit = true;
+  updater.on('update-downloaded', async info => {
+    const { response } = await dialog.showMessageBox(win, { type: 'info', buttons: ['Restart now', 'Later'], defaultId: 0, cancelId: 1,
+      title: 'Update ready', message: `Version ${info.version} of Re-Zero Reader is ready.`, detail: 'Restart now to use it, or it installs when you close the program.' });
+    if (response === 0) updater.quitAndInstall(true, true);
+  });
+  updater.on('error', e => {
+    console.warn('update check failed', e?.message);
+    if (asked) { asked = false; dialog.showMessageBox(win, { type: 'warning', message: "Couldn't check for updates.", detail: String(e?.message ?? e).slice(0, 300) }); }
+  });
+  updater.on('update-not-available', () => {
+    if (asked) { asked = false; dialog.showMessageBox(win, { type: 'info', message: `You have the latest version (${app.getVersion()}).` }); }
+  });
+  updater.on('update-available', info => {
+    if (asked) { asked = false; dialog.showMessageBox(win, { type: 'info', message: `Downloading version ${info.version}…`, detail: "You'll be asked to restart when it's ready." }); }
+  });
+  updater.checkForUpdates().catch(() => {});             // offline: nothing happens
+}
+function checkNow() {
+  if (!updater) return dialog.showMessageBox(win, { type: 'info', message: `Version ${app.getVersion()}`, detail: 'The portable program does not update itself: download the new Re-Zero-Reader-Portable.exe from the release.' });
+  asked = true;
+  updater.checkForUpdates().catch(() => {});
+}
+
 let win = null;
 function createWindow() {
   win = new BrowserWindow({
@@ -110,8 +142,10 @@ else {
       { role: 'editMenu' },
       { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
       { role: 'windowMenu' },
+      { label: 'Help', submenu: [{ label: 'Check for updates', click: checkNow }, { label: `Version ${app.getVersion()}`, enabled: false }] },
     ]));
     createWindow();
+    setupUpdates();
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
   });
   app.on('window-all-closed', () => app.quit());
