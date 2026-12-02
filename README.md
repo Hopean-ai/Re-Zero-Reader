@@ -505,7 +505,8 @@ measured, not documented by Google; if Google changes it, the meter still stops 
 
 `desktop/` is an Electron program that opens the live site in its own window. Every request to the site goes through
 `desktop/main.js`: online it comes from Cloudflare as usual; chapters and cloud voice audio downloaded with
-Chapters → Download are also written as files to `Documents/Re-Zero Reader` (`Chapters/`, `Audio/`; the portable .exe
+Chapters → Download are also written as files to `%LOCALAPPDATA%/Re-Zero Reader/Downloads` (AppData\Local) (`Chapters/`, `Audio/`; up to 1.0.1 it was
+`Documents/Re-Zero Reader`, moved there on the first launch of 1.0.2; the portable .exe
 uses a `Re-Zero Reader downloads` folder next to itself), together with a copy of the app (`App files/`, refreshed on
 every launch), and served from there with no connection. The page sees `window.rzrDesktop` (preload.js): no service
 worker, audio not duplicated in the browser cache, "Open folder" in the Chapters sheet. Built by

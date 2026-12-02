@@ -10,10 +10,25 @@ const SITE = process.env.REZERO_SITE || 'https://rezero-reader-aew.pages.dev';
 const ORIGIN = new URL(SITE).origin;
 const WAIT_MS = 8000;                                   // a slow network gives way to the saved copy after this
 
-// The windows portable .exe keeps its folder next to itself; otherwise Documents/Re-Zero Reader.
+// The windows portable .exe keeps its folder next to itself; otherwise AppData\Local\Re-Zero Reader\Downloads.
 const ROOT = process.env.PORTABLE_EXECUTABLE_DIR
   ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'Re-Zero Reader downloads')
-  : path.join(app.getPath('documents'), 'Re-Zero Reader');
+  : process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Re-Zero Reader', 'Downloads')
+  : path.join(app.getPath('userData'), 'Downloads');
+// Up to 1.0.1 the folder was Documents/Re-Zero Reader: move what's there (once), so no download is lost.
+function moveOldFolder() {
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return;
+  const old = path.join(app.getPath('documents'), 'Re-Zero Reader');
+  if (!fs.existsSync(old)) return;
+  try {
+    if (!fs.existsSync(ROOT)) {
+      fs.mkdirSync(path.dirname(ROOT), { recursive: true });
+      try { fs.renameSync(old, ROOT); return; } catch { /* another drive (e.g. Documents in OneDrive): copy instead */ }
+    }
+    fs.cpSync(old, ROOT, { recursive: true, force: false });
+    fs.rmSync(old, { recursive: true, force: true });
+  } catch (e) { console.warn('moving the old downloads folder failed', e.message); }
+}
 const DIRS = { chapters: path.join(ROOT, 'Chapters'), audio: path.join(ROOT, 'Audio'), app: path.join(ROOT, 'App files') };
 
 const safe = s => s.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+/, '_').slice(0, 150) || '_';
@@ -86,6 +101,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {
+    moveOldFolder();
     protocol.handle(new URL(SITE).protocol.slice(0, -1), handle);
     const mac = process.platform === 'darwin';
     Menu.setApplicationMenu(Menu.buildFromTemplate([
