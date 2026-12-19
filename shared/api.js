@@ -11,15 +11,21 @@
 //   PARSER_VERSION  bump to invalidate cached parses after parser changes
 
 import {
-  isAllowedUrl, parseToc, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, reclassify, summarize, contentHash, stripTags,
+  isAllowedUrl, parsePandemoniumIndex, mergeSupplement, PANDEMONIUM_INDEX, htmlToBlocks, trimBoilerplate, blocksToSegments, reclassify, summarize, contentHash, stripTags,
 } from './parse.js';
 import { EXTRA_CHAPTERS } from './extra-chapters.js';
+import { WCT_TOC } from './wct-toc.js';
 import { mergeSideStories } from './side-stories.js';
 import { mergeMissing } from './syosetu.js';
 import { handleMtl, mtlChapter, loadJpIndex, mtlTitles, blobs } from './mtl.js';
 import { CHOSOZO_ARCHIVE, CHOSOZO_HOST, parseChosozoArchive, mergeChosozo, chosozoHtml } from './chosozo.js';
 
+// Witch Cult Translations closed in December 2026 (its pages now redirect to a goodbye notice). Its table of contents
+// is kept in shared/wct-toc.js and its chapters are read from the pages saved in R2, never downloaded again.
 const TOC_URL = 'https://witchculttranslation.com/table-of-content/';
+const WCT_HOST = 'witchculttranslation.com';
+// A second copy of every saved Witch Cult page, taken when the site closed; nothing writes there.
+const WCT_ARCHIVE = 'archive/wct-2026-12-19/pages/';
 const UA = 'ReZeroPersonalReader/0.1 (personal TTS reader; caches aggressively)';
 const TOC_TTL = 6 * 3600;          // 6 hours
 const CHAPTER_TTL = 7 * 24 * 3600; // 7 days (chapters are occasionally revised)
@@ -54,10 +60,13 @@ async function upstream(url, accept = 'text/html', ua = UA, signal) {
   if (!isAllowedUrl(url)) throw new Error(`host not allowed: ${new URL(url).hostname}`);
   const r = await fetch(url, { headers: { 'user-agent': ua, accept }, redirect: 'follow', signal });
   if (!r.ok) throw new Error(`upstream ${r.status} for ${url}`);
+  // A page sent to the site's home page is gone (how Witch Cult closed); treat it as an error, so a saved copy
+  // of the page is used and kept rather than replaced.
+  if (r.redirected && new URL(r.url).pathname === '/' && new URL(url).pathname !== '/') throw new Error(`upstream gone (redirected to the home page) for ${url}`);
   return r;
 }
 
-const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p7`; // p4: side stories added; p5: more side stories; p6: machine-translated side stories; p7: Chosozo
+const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p8`; // p4: side stories added; p5: more side stories; p6: machine-translated side stories; p7: Chosozo; p8: saved Witch Cult TOC
 // Upstream text with two retries for network errors, 5xx, and 403/429 (syosetu sometimes turns away
 // requests from Cloudflare; the retries back off and identify as a regular browser).
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
@@ -79,8 +88,7 @@ const fetchOnce = async (url, accept) => (await upstream(url, accept, UA, AbortS
 
 async function getToc(env) {
   return cached(env, tocKey(env), TOC_TTL, async () => {
-    const html = await (await upstream(TOC_URL)).text();
-    let chapters = parseToc(html, TOC_URL);
+    let chapters = WCT_TOC.map(c => ({ ...c }));
     // Pandemonium Translations fills chapters Witch Cult doesn't list (Arc 2 ch. 20+). If it's down,
     // serve the Witch Cult list and retry soon rather than caching the gap for the full TTL.
     let cacheTtl;
@@ -215,6 +223,14 @@ export async function buildChapter(entry, env, origin, { fresh = false, waitUnti
     const used = [], downloaded = [];
     const source = async (part, url) => {
       const key = pageKey(entry.id, part);
+      // Witch Cult is closed: its pages come only from what was saved (the archive copy if the page itself is missing).
+      if (new URL(url).hostname.replace(/^www\./, '') === WCT_HOST) {
+        if (!store) throw Object.assign(new Error(`Witch Cult has closed and no saved copy is reachable: ${url}`), { status: 503 });
+        const kept = await store.get(key).catch(() => null) ?? await store.get(WCT_ARCHIVE + key.slice('pages/'.length)).catch(() => null);
+        if (!kept) throw Object.assign(new Error(`Witch Cult has closed and this page was never saved: ${url}`), { status: 410 });
+        used.push(kept);
+        return kept;
+      }
       const kept = store && !fresh ? await store.get(key).catch(() => null) : null;
       const same = kept?.url === url;
       let src = same && Date.now() - Date.parse(kept.fetchedAt) < CHAPTER_TTL * 1000 ? kept : null;

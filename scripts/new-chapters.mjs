@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // New chapters since a given time, for the morning check (a scheduled Claude Code task):
-//   - Witch Cult Translations posts (WordPress REST API, by publication time)
+//   - (Witch Cult Translations posts, until the site closed in December 2026)
 //   - Japanese web novel episodes on syosetu n2267be (last index page, by publication time, JST)
 // Japanese episodes the reading list carries as machine-translation chapters are matched to their
 // mtl--… ids. Prints titles and links only, never chapter text.
@@ -43,13 +43,8 @@ async function get(url, as = 'text') {
 
 const errors = [];
 
-// Witch Cult: every post published since then (chapters and side stories alike).
-let wct = [];
-try {
-  const posts = await get(`https://witchculttranslation.com/wp-json/wp/v2/posts?after=${new Date(since).toISOString().slice(0, 19)}&per_page=50&_fields=date_gmt,link,title`, 'json');
-  wct = posts.map(p => ({ title: decodeEntities(p.title.rendered), url: p.link, published: p.date_gmt + 'Z', chapter: /\bArc \d+/i.test(decodeEntities(p.title.rendered)) }))
-    .filter(p => Date.parse(p.published) >= since);
-} catch (e) { errors.push(`Witch Cult: ${e.message}`); }
+// Witch Cult closed in December 2026 (its site is now a goodbye notice), so there are no new posts to look for.
+const wct = [];
 
 // syosetu: the last index page holds the newest episodes; dates there are JST.
 let jp = [];

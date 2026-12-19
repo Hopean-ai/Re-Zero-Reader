@@ -97,6 +97,13 @@ Segment shape (stable, index-addressed; Phase 4 progress and Phase 5 audio both 
 | 6 (5 chapters) | TranslationChicken / Eminent | HTML (multi-part stitched) | No |
 | 10 (past WCT's latest) | [Chosozo](https://chosozo.com/archive) (AI translation, `shared/chosozo.js`) | HTML | Yes (`Name: "…"`; `— :` = unnamed) |
 
+**Witch Cult Translations closed in December 2026** (every page now redirects to a goodbye notice). Its table of
+contents is kept in `shared/wct-toc.js` (rebuilt from the reader's own data: the chapter order in R2
+`speakers/index.json`, each saved page's URL and the converted PDFs), and its chapters are read only from the pages
+saved in R2 `pages/` (all 486 were saved), with a second copy in `archive/wct-2026-12-19/pages/` that nothing writes.
+They are never downloaded again, and a page that now redirects to its site's home page is treated as gone, so a
+saved copy is never replaced by a notice. Don't delete either prefix.
+
 The Witch Cult TOC is the backbone. Main-story entries it lacks (prologue / numbered chapters / interludes, matched
 per arc by chapter number or title) are filled from the
 [Pandemonium Translations index](https://pandemoniumtranslations.com/translations/rezero-starting-life-in-another-world)
