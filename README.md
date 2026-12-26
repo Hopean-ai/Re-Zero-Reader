@@ -126,7 +126,7 @@ any other page. So do the author's Sasageru IF notes (a side story); its two sto
 
 The author's free web side stories that have an English translation (the IF routes, Re:Zero School! first period, Witch
 Cult's Twitter shorts, Re:Zero Apocrypha's Martyr's Death and three Rem IF Ex stories; 15 as of Nov 2026) are hand-curated in `shared/side-stories.js` and placed at the end of the arc
-each is meant to be read after (Re:ZeroDB's "read after arc"), behind any machine-translated chapters. They carry
+each is meant to be read after (Re:ZeroDB's "read after arc"; the Twitter shorts, the earliest arc their content needs), behind any machine-translated chapters. They carry
 `side: true` in the TOC and chapter JSON and get a "Side story" badge. Settings → Side stories (synced) can instead put
 them all in a "Side stories" section at the end of the chapter list; Previous / Next / auto-advance then run through the
 main story without them, and from one side story to the next (client-side, `neighborId` in `public/js/app.js`). Light-novel short stories and Ex volumes
