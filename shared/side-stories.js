@@ -43,7 +43,12 @@ export const SIDE_STORIES = [
   jp('school-2', 4, 'Re:Zero School! Second Period', 'n2267be', 398, 'リゼロＥＸ　『学園リゼロ！　2時間目！』'),
   jp('school-3', 4, 'Re:Zero School! Third Period', 'n2267be', 486, 'リゼロＥＸ　『学園リゼロ！　３時間目！』'),
   jp('school-4', 4, 'Re:Zero School! Fourth Period', 'n2267be', 511, 'リゼロＥＸ　『学園リゼロ！　４時間目！』'),
+  // The author's Twitter shorts go after the earliest arc they lean on (Re:ZeroDB, which placed them, closed in Dec 2026).
+  // Otto: Costuul, his Internal Affairs post and Subaru's "Lolimancer" nickname all come from Arc 5.
+  { id: 'side--twitter-otto-2026', arc: 5, title: 'Twitter Side Story: Otto Suwen (July 2026)', url: 'https://witchculttranslation.com/2026/07/24/otto-suwen-twitter-sidestory-7-3-2026/' },
   { id: 'side--wrath-if', arc: 5, title: 'IF: Drowning Life in Another World from Zero (Wrath)', url: 'https://pandemoniumtranslations.com/reader/rezero-starting-life-in-another-world/ex/re-zero-ex-drowning-life-in-another-world-from-zero' },
+  // Julius: Anastasia back as herself, Joshua remembered again and Julius vowing never to forget, all after Arc 6.
+  { id: 'side--twitter-julius-2026', arc: 6, title: 'Twitter Side Story: Julius’s Birthday (July 2026)', url: 'https://witchculttranslation.com/2026/07/10/julius-birthday-twitter-short-story-2026/' },
   { id: 'side--gluttony-if', arc: 6, title: 'IF: Patching Together a Life in Another World from Zero (Gluttony)', url: 'https://witchculttranslation.com/2019/04/05/tsugihagu-if-re-patching-together-a-life-in-another-world-from-zero/' },
   { id: 'side--azamuku-if', arc: 8, title: 'IF: Deceiving Life in Another World from Zero (Vollachia)', url: 'https://witchculttranslation.com/2026/08/13/azamuku-if-re-deceiving-life-in-another-world-from-zero/' },
   jp('iris-1', 8, 'Iris and the Thorn King (Part 1)', 'n2267be', 676, 'リゼロＥＸ　『アイリスと茨の王』（前編）'),
@@ -51,8 +56,6 @@ export const SIDE_STORIES = [
   { id: 'side--sasageru-if', arc: 9, title: 'IF: Sacrificing Life in Another World from Zero (Sasageru)', url: 'https://pandemoniumtranslations.com/reader/rezero-starting-life-in-another-world/ex/rezero-ex-sacrificing-life-in-another-world-from-zero' },
   // The author's notes on the Sasageru IF's characters and world (a yearly activity report), via Chosozo.
   { id: 'chosozo--side-sasageru-if-notes', arc: 9, title: 'Sasageru IF: The Author’s Notes', url: 'https://chosozo.com/chapter/misc-supplementary-sasageru-if' },
-  { id: 'side--twitter-otto-2026', arc: 10, title: 'Twitter Side Story: Otto Suwen (July 2026)', url: 'https://witchculttranslation.com/2026/07/24/otto-suwen-twitter-sidestory-7-3-2026/' },
-  { id: 'side--twitter-julius-2026', arc: 10, title: 'Twitter Side Story: Julius’s Birthday (July 2026)', url: 'https://witchculttranslation.com/2026/07/10/julius-birthday-twitter-short-story-2026/' },
 ];
 
 // Put the side stories at the end of their arcs (after everything else in the arc) and re-number `order`.

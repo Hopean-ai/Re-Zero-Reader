@@ -66,7 +66,7 @@ async function upstream(url, accept = 'text/html', ua = UA, signal) {
   return r;
 }
 
-const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p8`; // p4: side stories added; p5: more side stories; p6: machine-translated side stories; p7: Chosozo; p8: saved Witch Cult TOC
+const tocKey = env => `toc:v${env.PARSER_VERSION ?? DEFAULT_PARSER_VERSION}:p9`; // p4: side stories added; p5: more side stories; p6: machine-translated side stories; p7: Chosozo; p8: saved Witch Cult TOC; p9: Twitter shorts moved to Arcs 5 and 6
 // Upstream text with two retries for network errors, 5xx, and 403/429 (syosetu sometimes turns away
 // requests from Cloudflare; the retries back off and identify as a regular browser).
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
