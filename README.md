@@ -427,6 +427,16 @@ Stitching is a byte copy plus frame-header scan; if a part ever exceeds the free
 
 Local dev: `TTS_PROVIDER=mock node dev/server.mjs` (R2 emulated in `.r2/`, meter in `.cache/`).
 
+### Pre-generating audio
+
+`node scripts/pregen.mjs plan` shows what audio is missing for the current synced cast (per voice type, with the
+cost after this month's free tiers); `node scripts/pregen.mjs run --max-cost <dollars>` makes it through the live
+`/api/audio/plan` + `/api/audio/batch`, building each chapter's plan exactly like the app (synced roles, cast with
+aliases, pronunciation rules, Opus Chirp lines), so the app finds the audio under the same profile hash. Already made
+parts are skipped (safe to stop and rerun). Chapters with a speaker who isn't in the synced cast are skipped (the app's
+automatic voices live only on the device). Past the 90% free caps the server refuses unless this month's override is on.
+Any later change to a voice, a pronunciation or how lines are spoken makes the affected chapters generate again.
+
 ## Speaker casting (public/casting.html)
 
 Voices → Cloud voices → **Cast every speaker…** goes through every speaker label in the series, one at a time
