@@ -20,6 +20,11 @@
 //        tiers × Google's prices) passes --max-cost dollars. Above the free caps the server refuses
 //        unless this month's override is on (Settings → Cloud voices, or POST /api/audio/override).
 //   Order: --from (default: the synced reading position) to the end, then the start up to it.
+//   --local: run the server's audio code (shared/audio.js) here instead of on Cloudflare, against the live R2
+//        bucket and D1 meter through the Cloudflare API (scripts/cf-bindings.mjs). Avoids the Workers free
+//        plan's 10 ms CPU limit, which cuts off parts after Google has billed them. Needs
+//        CLOUDFLARE_ACCOUNT_ID (+ CLOUDFLARE_API_TOKEN unless a proxy injects it) and the Google TTS key in
+//        GOOGLE_TTS_KEY, or injected by a proxy into requests to texttospeech.googleapis.com.
 
 import fs from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -39,10 +44,30 @@ const fail = m => { console.error('ERROR: ' + m); process.exit(1); };
 const raw = process.env.REZERO_SYNC_CODE ?? fail('REZERO_SYNC_CODE is not set.');
 const CODE = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(.{4})(?=.)/g, '$1-');
 
+const LOCAL = process.argv.includes('--local');
+let localAudio = null;
+if (LOCAL) {
+  process.argv.splice(process.argv.indexOf('--local'), 1);
+  const { handleAudio, ownerId } = await import('../shared/audio.js');
+  const { r2, d1 } = await import('./cf-bindings.mjs');
+  if (!process.env.CLOUDFLARE_ACCOUNT_ID) fail('--local needs CLOUDFLARE_ACCOUNT_ID.');
+  const env = { AUDIO: r2('rezero-audio'), DB: d1('e250e7aa-57fe-4d10-ba6c-0788c60dd791'), TTS_PROVIDER: 'google',
+    GOOGLE_TTS_KEY: process.env.GOOGLE_TTS_KEY || 'proxy-injected', OWNER_NS: await ownerId(CODE), BATCH_SIZE: '12', CAP_MARGIN: '0.9' };
+  const memo = new Map(), chapters = new Map();
+  const cached = async (_env, key, _ttl, producer) => { if (!memo.has(key)) memo.set(key, producer()); return { value: await memo.get(key), cache: 'memo' }; };
+  const loadChapter = async id => { if (!chapters.has(id)) chapters.set(id, call('GET', '/chapter/' + encodeURIComponent(id), null, 8)); return chapters.get(id); };
+  localAudio = async (method, p, body) => {
+    const url = new URL('https://local/api' + p);
+    const res = await handleAudio(new Request(url, { method, headers: { 'x-sync-code': CODE, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }), env, url, { loadChapter, cached });
+    return res;
+  };
+}
+
 async function call(method, p, body, tries = 4) {
   for (let a = 0; ; a++) {
     try {
-      const r = await fetch(API + p, { method, headers: { 'x-sync-code': CODE, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      const r = localAudio && p.startsWith('/audio/') ? await localAudio(method, p, body)
+        : await fetch(API + p, { method, headers: { 'x-sync-code': CODE, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
       const text = await r.text();
       let j; try { j = JSON.parse(text); } catch { j = { error: `${r.status} ${text.slice(0, 120)}` }; }
       if (r.status === 429 && j.error === 'quota') return { quota: j };

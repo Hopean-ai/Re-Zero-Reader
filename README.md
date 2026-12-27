@@ -435,6 +435,10 @@ cost after this month's free tiers); `node scripts/pregen.mjs run --max-cost <do
 aliases, pronunciation rules, Opus Chirp lines), so the app finds the audio under the same profile hash. Already made
 parts are skipped (safe to stop and rerun). Chapters with a speaker who isn't in the synced cast are skipped (the app's
 automatic voices live only on the device). Past the 90% free caps the server refuses unless this month's override is on.
+`--local` runs the same server code (`shared/audio.js`) on this machine against the live R2 bucket and D1 meter
+(`scripts/cf-bindings.mjs`, Cloudflare API), because under bulk load the Workers free plan's 10 ms CPU limit cuts
+off parts after Google has already billed them (Dec 2026: over half of requests). Needs the Google TTS key
+(`GOOGLE_TTS_KEY`, or a network secret for texttospeech.googleapis.com).
 Any later change to a voice, a pronunciation or how lines are spoken makes the affected chapters generate again.
 
 ## Speaker casting (public/casting.html)
